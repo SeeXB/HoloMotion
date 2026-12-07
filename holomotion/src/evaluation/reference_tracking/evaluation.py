@@ -1,5 +1,6 @@
 """Deterministic complete-clip scoring for the small reproduction benchmark."""
 
+import copy
 import time
 
 import torch
@@ -44,6 +45,14 @@ class FullClipEvaluator:
             backend = WarpTrackingBackend
         else:
             raise ValueError(f"Unknown evaluation mode: {evaluation_mode}")
+        self.box_profile = None
+        if getattr(motion, "box", None):
+            from holomotion.src.env.reference_tracking.r1_box_contract import (
+                use_evaluation_box,
+            )
+
+            motion = copy.copy(motion)
+            self.box_profile = use_evaluation_box(motion)
         self.evaluation_mode = evaluation_mode
         self.motion, self.mdp = motion, mdp
         self.history_length, self.future_frames = history_length, future_frames
@@ -213,4 +222,5 @@ class FullClipEvaluator:
             domain_randomization=False,
             foot_friction=1.0,
             physics_status=env.status_summary(),
+            box_profile=getattr(self, "box_profile", None),
         )

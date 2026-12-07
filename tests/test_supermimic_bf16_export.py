@@ -27,7 +27,7 @@ def test_precision_mismatch_blocks_before_hardware_import(monkeypatch):
         ),
     )
     with pytest.raises(RuntimeError, match="native policy precision"):
-        supermimic_r1.run(None, None, "not-a-hardware-interface")
+        supermimic_r1.run(None, "not-a-hardware-interface")
 
 
 def test_bf16_conversion_preserves_master_weights_and_fp32_normalization():

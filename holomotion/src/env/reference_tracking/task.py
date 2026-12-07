@@ -35,6 +35,8 @@ def load_task(*, robot_urdf, manifest, output, device, profile):
         torch.tensor(contract.default, device=device),
         reference_orientation=profile == "vibed",
     )
+    if metadata.get("motion_imitation"):
+        mdp.configure_wrist_tracking(**metadata["motion_imitation"])
     motion.box = metadata.get("box")
     motion.evaluation_box = metadata.get("evaluation_box")
     if motion.box:

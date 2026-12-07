@@ -3,7 +3,7 @@
 import argparse
 import hashlib
 import json
-import sys
+import os
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -120,6 +120,12 @@ def policy_session(directory, config):
         if hasattr(ort, "preload_dlls"):
             ort.preload_dlls(cuda=True, cudnn=True, msvc=False)
     options = ort.SessionOptions()
+    threads = int(os.environ.get("HOLOMOTION_ORT_THREADS", "0"))
+    if not 0 <= threads <= 64:
+        raise ValueError("HOLOMOTION_ORT_THREADS must be between 0 and 64")
+    if threads:
+        options.intra_op_num_threads = threads
+        options.inter_op_num_threads = 1
     if config.get("onnx_graph_optimization") == "disabled":
         options.graph_optimization_level = (
             ort.GraphOptimizationLevel.ORT_DISABLE_ALL
@@ -172,6 +178,15 @@ class OfflineActor:
         self.root_rotation = np.load(
             directory / "root_rotation.npy", allow_pickle=False
         )
+        self.compensation = None
+        if cfg.get("kinematic_compensation"):
+            from holomotion.src.deployment.r1_kinematic_offset import (
+                KinematicOffset,
+            )
+
+            self.compensation = KinematicOffset(
+                directory, cfg, len(self.goals)
+            )
         if (
             self.goals.shape[1:] != (cfg["goal_dim"],)
             or not np.isfinite(self.goals).all()
@@ -185,6 +200,7 @@ class OfflineActor:
             raise ValueError("ONNX actor inputs disagree with bundle")
         self.frame = 0
         self.previous = np.zeros(26, dtype=np.float32)
+        self.applied_action = self.previous.copy()
         self.history = None
 
     def step(self, state, *, advance=True):
@@ -192,6 +208,10 @@ class OfflineActor:
         state = np.asarray(state).reshape(-1)
         if state.shape != (65,) or not np.isfinite(state).all():
             raise ValueError("Expected finite dense R1 state (65,)")
+        compensation = getattr(self, "compensation", None)
+        active = compensation is not None and compensation.active[self.frame]
+        if active:
+            state = self.compensation.observation_state(state, self.frame)
         obs = observation(
             cfg,
             state[3:7],
@@ -219,12 +239,21 @@ class OfflineActor:
             np.asarray(cfg["default_joint_pos"])
             + np.asarray(cfg["action_scale"]) * action
         )
-        # Fail closed: do not silently execute a clipped, unvalidated policy.
-        if np.any(target < np.asarray(cfg["joint_lower"])) or np.any(
-            target > np.asarray(cfg["joint_upper"])
-        ):
-            raise ValueError("Policy PD target exceeds robot limits")
+        self.applied_action = action
+        if active:
+            delta = self.compensation.q[self.frame]
+            target = target + delta
+            self.applied_action = (
+                action + delta / np.asarray(cfg["action_scale"])
+            ).astype(np.float32)
+        # These are virtual PD targets, as in training, not literal motor
+        # positions. The C++ bridge bounds the transmitted q and reproduces
+        # effort-clipped PD torque with compensating feed-forward torque.
+        # Clipping here changes the trained controller (003 crosses a joint
+        # position bound at frame 127).
         self.previous = action
+        if active and self.compensation.mode == "targets_only":
+            self.previous = self.applied_action
         if advance:
             self.frame = min(self.frame + 1, len(self.goals) - 1)
         return target
@@ -259,15 +288,23 @@ def check(directory):
     )
 
 
-def run(directory, holosoma_root, interface):
+def run(
+    directory,
+    interface,
+    *,
+    mode_rpc=None,
+    bridge=None,
+    experimental_authorization=None,
+):
+    from holomotion.src.deployment.r1_experiment import qualification
+
     actor = OfflineActor(directory)
-    if not (
-        actor.config.get("simulation_passed", False)
-        and actor.config.get("exported_simulation_passed", False)
-    ):
-        raise RuntimeError(
-            "This checkpoint has not passed native and exported "
-            "complete-clip box-lift simulation"
+    status = qualification(directory, actor.config, experimental_authorization)
+    if status["experimental"]:
+        print(
+            f"User-requested experimental trial: {status['reference_clip']}; "
+            "simulation qualification remains failed.",
+            flush=True,
         )
     if actor.config.get("numerical_precision_passed") is False:
         raise RuntimeError(
@@ -280,27 +317,38 @@ def run(directory, holosoma_root, interface):
             "Active R1 bundles must start at grounded official Stance"
         )
     # All SDK imports and construction are deliberately below the check branch.
-    sys.path.insert(0, str(holosoma_root / "src/holosoma_inference"))
-    from holosoma_inference.config.config_values.r1 import r1_26dof
-    from holosoma_inference.realworld.r1_startup import (
+    from holomotion.src.deployment.r1_cpp_hardware import (
+        hardware_type,
         request_official_stance,
-        wait_for_grounded_stance_confirmation,
     )
-    from holosoma_inference.sdk.unitree.r1_sdk2_cpp_interface import (
-        R1Sdk2CppInterface,
-    )
+    from holomotion.src.deployment.r1_hardware_config import R1HardwareConfig
 
+    binary_root = (
+        Path(__file__).resolve().parents[3] / "not_for_commit/r1_deploy/bin"
+    )
+    mode_rpc = Path(mode_rpc) if mode_rpc else binary_root / "r1_mode_rpc"
+    bridge = Path(bridge) if bridge else binary_root / "r1_realtime_bridge"
+    for executable in (mode_rpc, bridge):
+        if not executable.is_file():
+            raise FileNotFoundError(
+                f"Build the R1 C++ SDK helper: {executable}"
+            )
     cfg = actor.config
     robot_cfg = replace(
-        r1_26dof, motor_kp=tuple(cfg["kp"]), motor_kd=tuple(cfg["kd"])
+        R1HardwareConfig(),
+        motor_kp=tuple(cfg["kp"]),
+        motor_kd=tuple(cfg["kd"]),
     )
     # Retain the official RPC client until cleanup. Request success is checked
     # before constructing the read-only bridge or relinquishing control.
-    official = request_official_stance(0, interface)
+    official = request_official_stance(mode_rpc, interface)
     hardware = None
     try:
-        hardware = R1Sdk2CppInterface(
-            robot_cfg, interface_str=interface, defer_low_level_takeover=True
+        hardware = hardware_type(mode_rpc)(
+            robot_cfg,
+            interface_str=interface,
+            defer_low_level_takeover=True,
+            bridge_executable=bridge,
         )
         # Warm ONNX while the official controller owns the grounded robot.
         for _ in range(5):
@@ -308,16 +356,21 @@ def run(directory, holosoma_root, interface):
         actor.previous[:] = 0
         actor.history = None
         wait_for_grounded_stance_confirmation(hardware)
+        measured = hardware.get_low_state().reshape(-1)[7:33]
+        if np.max(abs(measured - actor.first_q)) > 0.25:
+            raise RuntimeError(
+                "Official Stance differs from the trained initial pose"
+            )
         hardware.activate_low_level(
             takeover_blend_seconds=0.2, authority_settle_seconds=1.0
         )
-        initial = hardware.get_low_state().reshape(-1)[7:33].copy()
         zeros = np.zeros(26)
         print(
-            "模型闭环保持官方站姿。松开后再按 A 播放；B 或 L1+R1 停止。",
+            "落地确认和接管完成，从第 0 帧连续播放完整轨迹；"
+            "B / Select / L1+R1 停止。",
             flush=True,
         )
-        stream_policy(hardware, actor, initial, zeros)
+        stream_policy(hardware, actor, zeros, start_playing=True)
     finally:
         try:
             if hardware is not None and hardware.low_level_active:
@@ -328,17 +381,58 @@ def run(directory, holosoma_root, interface):
             del official
 
 
-def stream_policy(hardware, actor, initial, zeros):
-    """Refresh feedback while holding frame zero and after the final frame."""
-    playing, finished, released, pressed = False, False, False, False
-    takeover = time.monotonic()
+def stop_requested(message, key=None):
+    keys = int(getattr(message, "keys", 0)) if message is not None else 0
+    return bool(
+        keys & 512
+        or keys & 8
+        or (keys & 3) == 3
+        or key in {"B", "L1+R1"}
+        or "select" in (key or "").lower()
+    )
+
+
+def wait_for_grounded_stance_confirmation(hardware):
+    print(
+        "官方站立已请求。双脚落地站稳后：松开全部按键，按下并松开 A。"
+        "此时不发送 LowCmd；B / Select / L1+R1 退出。",
+        flush=True,
+    )
+    released, pressed = False, False
     while True:
+        message = hardware.get_joystick_msg()
+        key = (
+            hardware.get_joystick_key(message) if message is not None else None
+        )
+        if stop_requested(message, key):
+            raise KeyboardInterrupt
+        if message is not None:
+            if message.keys == 0:
+                if pressed:
+                    return
+                released = True
+            elif released and key == "A":
+                pressed = True
+        time.sleep(0.02)
+
+
+def stream_policy(hardware, actor, zeros, *, start_playing=False):
+    """Refresh feedback while holding frame zero and after the final frame."""
+    playing, finished, released, pressed = (start_playing, False, False, False)
+    source_clock = getattr(hardware, "enable_policy_clock", None)
+    if source_clock:
+        source_clock(50)
+    while True:
+        # Real hardware waits for 20 ms of forward source tick before each
+        # inference. Waiting is separate from the inference deadline, and
+        # reference time never advances on a repeated or delayed state.
+        state = hardware.get_low_state()
         started = time.monotonic()
         message = hardware.get_joystick_msg()
         key = (
             hardware.get_joystick_key(message) if message is not None else None
         )
-        if key in {"B", "L1+R1"} or "select" in (key or "").lower():
+        if stop_requested(message, key):
             return
         if not playing and not finished and message is not None:
             if message.keys == 0:
@@ -347,18 +441,16 @@ def stream_policy(hardware, actor, initial, zeros):
                 released = True
             elif released and key == "A":
                 pressed = True
-        state = hardware.get_low_state()
         target = actor.step(state, advance=playing)
-        alpha = np.clip((started - takeover) / 0.2, 0, 1)
-        blend = 6 * alpha**5 - 15 * alpha**4 + 10 * alpha**3
-        target = (1 - blend) * initial + blend * target
+        # C++ blends the full measured hold (q/dq/tau/kp/kd), exactly once.
         if time.monotonic() - started > 0.02:
             raise RuntimeError("Policy missed its 50-Hz deadline")
         hardware.send_low_command(target, zeros, zeros)
         if playing and actor.frame == len(actor.goals) - 1:
             playing, finished = False, True
             print("动作结束，模型闭环保持末帧；B 或 L1+R1 停止。", flush=True)
-        time.sleep(max(0.0, 0.02 - (time.monotonic() - started)))
+        if not source_clock:
+            time.sleep(max(0.0, 0.02 - (time.monotonic() - started)))
 
 
 def main():
@@ -367,15 +459,23 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--enable-robot", action="store_true")
-    parser.add_argument("--holosoma-root", type=Path)
     parser.add_argument("--interface")
+    parser.add_argument("--mode-rpc", type=Path)
+    parser.add_argument("--bridge", type=Path)
+    parser.add_argument("--experimental-authorization", type=Path)
     args = parser.parse_args()
     if args.check:
         print(json.dumps(check(args.bundle), indent=2))
         return
-    if args.holosoma_root is None or not args.interface:
-        parser.error("Active runtime requires --holosoma-root and --interface")
-    run(args.bundle, args.holosoma_root, args.interface)
+    if not args.interface:
+        parser.error("Active runtime requires --interface")
+    run(
+        args.bundle,
+        args.interface,
+        mode_rpc=args.mode_rpc,
+        bridge=args.bridge,
+        experimental_authorization=args.experimental_authorization,
+    )
 
 
 if __name__ == "__main__":

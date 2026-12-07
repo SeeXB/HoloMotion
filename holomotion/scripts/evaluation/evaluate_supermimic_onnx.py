@@ -12,6 +12,9 @@ def evaluate_exported(options, *, launched=None):
     import numpy as np
     import torch
 
+    from holomotion.scripts.training.export_supermimic import (
+        select_reference_manifest,
+    )
     from holomotion.src.deployment.supermimic_r1 import OfflineActor
     from holomotion.src.env.reference_tracking.r1_box_contract import (
         use_evaluation_box,
@@ -30,7 +33,11 @@ def evaluate_exported(options, *, launched=None):
     actor = OfflineActor(bundle)
     model, motion, mdp = load_task(
         robot_urdf=options.robot_urdf,
-        manifest=options.manifest,
+        manifest=select_reference_manifest(
+            options.manifest,
+            actor.config.get("reference_clip"),
+            options.output / "reference_selection",
+        ),
         output=options.output,
         device=options.device,
         profile=options.profile,

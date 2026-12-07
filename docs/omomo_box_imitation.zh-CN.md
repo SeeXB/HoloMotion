@@ -711,21 +711,203 @@ Hydra 对应配置为 `training/motion_tracking/omomo_box`，需设置数据 man
 未同时通过原生策略和 ONNX 完整片段抬箱评测的模型可以执行
 `--check`，但主动启动入口会在导入硬件 SDK 前拒绝运行。
 
-实机代码复用 HoloSoma 已有 R1 C++ DDS/PD bridge，其稀疏 35 电机槽到 26 关节的
-映射由已有 SDK 负责。需要在目标机准备 HoloMotion 源码、完整模型包、
-HoloSoma inference 包及已编译 bridge。与旧 HoloSoma 139 维 actor 的 ONNX 不兼容。
+实机代码现已独立放在 HoloMotion 的 `holomotion/src/deployment/`，包含 C++ SDK
+DDS/PD bridge、官方模式 RPC、稀疏 35 电机槽到 26 关节映射和接管逻辑。
+参考了 HoloSoma 的落地确认、实测姿态保持和电机控制权确认，保留 Apache 许可声明；
+运行时无需 HoloSoma 包或路径，也不使用 Python Unitree SDK。
+部署操作见 [R1 独立部署说明](r1_offline_deployment.zh-CN.md)。
 
 在模型通过仿真、操作员准备好支撑及急停，并确认下列动作命令后，才运行：
 
 ```bash
 python -m holomotion.src.deployment.supermimic_r1 \
-  --bundle /path/to/r1-bundle --holosoma-root /path/to/holosoma \
+  --bundle /path/to/r1-bundle \
   --interface <已确认的机器人网卡> --enable-robot
 ```
 
 主动入口要求数据首帧为已记录的官方落地 Stance，并已通过原生及 ONNX 物理抬箱检查。
-先请求官方 Stance，等待手柄 A 的落地确认后接管；保持第 0 帧的实时策略反馈，
-松开并再次按 A 后播放动作。B、L1+R1 或 Select 停止并进入阻尼；异常、非有限值、
-目标越限或策略错过 20 ms 时限同样停止。末帧继续策略闭环保持。
+先请求官方 Stance，在官方控制下等待手柄 A 的落地确认后接管，并从第 0 帧
+连续播放动作，不再在模型中等待第二次 A。第 0 帧冻结 10 秒的补测出现 1.37 m
+水平漂移，故长时间等待必须保留在官方 Stance 阶段。
+B、L1+R1 或 Select 停止并进入阻尼；异常、非有限值、
+发送角度/力矩无效或策略错过 20 ms 时限同样停止。虚拟 PD 目标保持与训练一致，
+C++ 对最终发送的角度和合成力矩限幅。末帧继续策略闭环保持。
 这些控制保持和阻尼逻辑未在本次任务中执行实机验证。
 新策略的实机执行必须另行立即确认，本次代码验证不发送实机动作。
+
+### 003 原地站立补训（2026-11-22，最高优先级）
+
+新增数据 `data/omomo-r1/r1_003_standing_finetune_20261122/dataset/` 包含原样保留的
+476 帧 003 和 3,001 帧实测官方 Stance 静态参考。两条独立片段均从首帧初始化，
+训练时按片段均匀抽取；静态片段每次物理 episode 最多 10 秒，独立验收持续 60 秒。
+箱体沿用训练左右 24.45 cm、评测左右 30.5 cm 的原配置，未增加交互奖励。
+
+从原 20k `checkpoint_final.pt` 继承 actor、world model、critic 及归一化，
+重置优化器、replay 和更新时钟，计划额外 2,000 actor updates，学习率 0.0002，
+以 FP32 推理语义补训。`warm_start_verified.json` 验证初始模型张量与父检查点逐项一致。
+这是热启动微调，不能称为恢复原训练的优化器或物理连续状态。
+
+入口为 `run_r1_standing_finetune`，输出 `logs/r1-003-standing-finetune-20261122/`，
+隔离运行时为 `not_for_commit/r1_003_standing_finetune_runtime_20261122/`。
+服务 `holomotion-r1-003-standing-finetune-20261122.service` 优先占用 GPU；
+Omni 089 与后续 B4 032 队列通过 systemd freezer 保留状态，验收通过后自动 thaw。
+`status.json`、`qualification.json` 分别记录进度和行为验收，未通过时不会恢复旧队列或
+宣称稳站成功。原板端 003 模型保留，候选不会自动替换现场正在测试的模型。
+
+流程依次运行物理预检、补训、独立原生完整片段评测、选取 003 导出 CPU FP32 ONNX、
+ONNX 物理抱箱以及第 0 帧固定 0/10/60 秒后完整抱箱。站立要求不跌倒，根部高度变化
+不超过 5 cm、倾角不超过 10°、水平漂移不超过 5 cm、末段速度 P95 不超过 0.1 m/s；
+等待后的完整抱箱也必须成功。这些都是仿真门禁，不代表实机通过。
+
+补训已完成并通过上述验收，选择最终 **20k + 2k** 检查点。10 秒和 60 秒的第 0 帧
+保持均未跌倒，最大水平漂移均为 **2.20 cm**，最大高度偏差 **1.82 mm**，最大倾角
+约 **5.00°**。直接播放、保持 10 秒后播放、保持 60 秒后播放均完成 475 个物理步，
+箱底最高离地分别约 50.11、50.98、50.32 cm，连续抬起分别约 3.66、3.68、3.70 秒。
+原生和 CPU FP32 ONNX 均完成独立物理抱箱验收。整个验收不含观测噪声、重置噪声或
+域随机化，不能视为实机或扰动鲁棒性验证。Isaac 操作完成后退出仍超时，由监督器清理，
+完整进程结果保存在各评测的 `isaac_process.json`。
+
+最终部署包为 `logs/r1-003-standing-finetune-20261122/bundle/`，其
+`standing_qualification.json` 绑定物理报告和模型散列，`manifest.json` 增加站立验收标记。
+模型 ONNX SHA256 为 `60a6022f5feac9699dbc40996585bbd70388a8c5646aa4299b08045dc1a028cc`。
+视频 `standing_comparison_10s.mp4` 为新旧模型同一世界相机的 10 秒对比；
+`standing_60s_then_lift.mp4` 将站立段按 10 倍速、后续完整动作按原速播放。
+已恢复原 Omni 089 和后续 B4 032 队列。用户完成旧模型现场试用后，按其要求
+将默认部署入口切换到新 22k 稳站模型，旧 20k 模型和回退脚本单独保留。
+
+### 003 双引擎稳定搬运检查（2026-11-22，部署 ONNX 已通过）
+
+实机反馈为行走稳定、双手均接触箱体但抬升时滑落。当前部署模型确为 CPU FP32，
+同一 ONNX 在新的 PhysX 完整回放中箱底最高离地 50.11 cm，连续高于 5 cm 达
+3.66 秒。此结果不说明实机摩擦或接触稳定性已经通过。
+
+新增 `holomotion.scripts.evaluation.evaluate_r1_mujoco` 使用原生 MuJoCo 实际积分，
+独立自由箱体只在复位时初始化；它不是用 MuJoCo 渲染 PhysX 的录像。使用同一
+FP32 actor、参考目标、关节映射和限幅 PD、30.5×24.5×27 cm / 0.1 kg 箱体、
+向机器人平移 0.08018164 m 的初始箱位。默认 5 ms 物理步长、20 ms 策略周期；
+另支持 `--motor-mode explicit_torque --timestep .002 --iterations 50`，检查板端
+500 Hz 显式 PD 力矩控制的语义。机器人和地面滑动摩擦为 1.0，箱体为 0.8。
+
+旧 22k 策略在原生 MuJoCo 默认配置中能够抬至 50.37 cm，但约 6.38 秒提前落地，
+相对原轨迹约 7.5 秒的计划放箱不合格；单看原有 `box_lift.lifted` 会误判成功。
+`holomotion.scripts.evaluation.assess_r1_box_stability` 因此另行检查搬运区间提前落地、
+相对参考的抓持位置与方向漂移、落地速度、末帧位置和末段箱体速度。具体阈值与每项
+结果均写入 `stability.json`，完整执行、未跌倒以及原轨迹受控放地也必须通过。
+用户确认保留原轨迹的放箱动作，不要求结束后仍悬空持箱。
+
+第一版补训从已验证 22k 模型热启动，再将每只手的目标向内约收 10 mm：
+`prepare_r1_grip_finetune` 生成训练宽度 22.45 cm、实物评测宽度 30.5 cm 的参考，
+完整官方站立及过渡前缀、根部、腿、腰、头、箱体位置与朝向逐项保持不变。
+混入同一 60 秒静态站立片段，仍无交互奖励。
+数据为 `data/omomo-r1/r1_003_grip_inward10mm_20261122/`，输出为
+`logs/r1-003-grip-inward10mm-ft-20261122/`，计划额外 2k 更新。
+371 更新的中间候选在默认和 500 Hz 显式 PD 的 MuJoCo 中均未提前掉箱，但方向漂移
+与末段箱体速度仍未全部合格，不能称为双引擎稳定验收通过，也未替换板端模型。
+
+本轮继续使用窄箱实体碰撞体训练，评测仍为左右 30.5、前后 24.5、上下 27 cm，
+质量 0.1 kg。已对齐靠脚摆放的新参考必须传 `--toward-robot-m 0`，避免重复平移；
+`run_r1_standing_finetune` 同样支持该参数。评测固定
+`HOLOMOTION_ORT_THREADS=1`，与部署的 CPU FP32 推理设置一致。
+
+完整轨迹可按下面的命令另行检查，路径替换为同一候选的输出：
+
+```bash
+HOLOMOTION_ORT_THREADS=1 "$PY" -m holomotion.scripts.evaluation.evaluate_r1_mujoco \
+  --training /path/to/training --bundle /path/to/bundle \
+  --output /path/to/mujoco-evaluation \
+  --toward-robot-m 0 --motor-mode explicit_torque \
+  --timestep .002 --iterations 50
+
+"$PY" -m holomotion.scripts.evaluation.assess_r1_box_stability \
+  --rollout /path/to/mujoco-evaluation/rollout_mujoco.pt \
+  --manifest /path/to/manifest.json --kinematics /path/to/training/g1.xml \
+  --output /path/to/mujoco-evaluation/stability.json
+```
+
+`--kinematics` 还检查真实掌面锚点在移动箱体坐标系中的切向漂移，默认上限每手
+3 cm；它与相对根部的位置、方向漂移分开记录。相同评估器也可读取 PhysX 保存的
+`hold_0s_rollout.pt`。完整搬运、受控放地和长时间站立分别验证；下述模型已经通过部署 ONNX 的全部检查；随后按用户要求切换为板端默认模型。
+
+
+最终选择 MuJoCo 微调的 **710 更新快照**，沿父检查点累计约 **26,046 actor updates**。
+模型包为 `models/r1/sub3_largebox_003_dual_engine_fp32_26k_20261122/`，ONNX SHA256：
+`a3f117e3dabf418756a52388b2990346d4551b355af227cd9fb4c248cde38ab0`。
+`dual_engine_qualification.json` 绑定模型、参考、检查点和物理证据；
+`standing_qualification.json` 与 `preflight_replay.npz` 支持独立部署检查。
+
+这版仍用左右 **22.45 cm** 的实体碰撞箱训练，没有交互、接触或抬箱奖励。
+改动为掌面位置/方向的动作模仿精度、上侧居中夹持参考，以及 MuJoCo 继续微调。
+参考将掌面锚点放到重心上方 4 cm；起步过渡增加临时 4 cm 的根部后移避让，
+末段参考放置位置离机器人再远 6 cm，保留 003 的搬运和放箱过程。
+部署控制器仍为 `OfflineActor`，没有附加夹紧前馈。
+`prepare_r1_upper_grasp` 可重建参考，其 HDF5 数组与实际训练参考逐项完全一致；
+`motion_imitation: {weight: 4, position_std: 0.05, orientation_std: 0.2}` 仅加强腕部位姿模仿。
+MuJoCo Warp 后端现已支持 R1 26 关节与复位后自由运动的被动长方体。
+
+严格验收统一使用 **CPU FP32、ONNX Runtime 1.23.2、单线程**。
+MuJoCo 验收版本为 **3.16.0**，采用 2 ms 显式限幅 PD、50 次求解迭代；
+5 ms 隐式控制及旧 MuJoCo 3.11 的试验保留为对照，不能套用这次通过结论。
+依赖固定于 `environments/requirements_r1_native_eval.txt`，应安装在独立环境或
+`--target` 覆盖目录；不要覆盖 Isaac 的 MuJoCo/Warp 依赖。板端继续使用
+`holomotion/scripts/deployment/requirements-r1-deploy.txt`。
+
+| 检查 | 完整执行 | 提前掉箱 | 左/右掌切向漂移 | 放地后稳定 |
+| --- | --- | --- | --- | --- |
+| 原生 MuJoCo 3.16 | 475 步 / 9.5 s | 无 | 1.38 / 2.34 cm | 通过 |
+| Isaac PhysX，直接播放 | 475 步 / 9.5 s | 无 | 1.46 / 0.20 cm | 通过 |
+| Isaac PhysX，站 10 s 后播放 | 475 步 / 9.5 s | 无 | 1.83 / 1.74 cm | 通过 |
+| Isaac PhysX，站 60 s 后播放 | 475 步 / 9.5 s | 无 | 1.90 / 1.91 cm | 通过 |
+
+60 秒站立最大水平漂移 3.09 cm、高度偏差 1.85 mm、倾角 5.70°，未跌倒。
+MuJoCo 放地前约 0.8 cm 箱底高度时双腕仍各有约 9 N 接触法向力，随后接触地面；
+完整视频包括抓取、搬运、放地和最后动作，箱体始终为自由物理刚体。
+原生 PyTorch CPU FP32 也完成搬运和放地；其右掌漂移 3.06 cm，略超 3 cm 的严格
+掌面诊断阈值。上表严格通过结论对应所列 SHA 的部署 ONNX，不扩展为其它运行时的保证。
+
+视频和量化报告位于：
+
+- `logs/r1-003-mujoco-upper-grasp-ft-20261122/preview_000710/mujoco316_ort1232/`
+- `logs/r1-003-mujoco-upper-grasp-ft-20261122/preview_000710/isaac_ort1232_hold/`
+
+两处的 `physical_rollout.mp4` 分别来自原生 MuJoCo 积分和 Isaac PhysX 的保存状态；
+后者用 MuJoCo 绘图，不代表 MuJoCo 物理。验收未加入重置噪声、观测噪声或域随机化，
+实机效果仍待验证。代码检查通过 74 个相关测试，另在 MuJoCo 环境通过
+3 个被动箱体/状态维度测试；本机 476 帧部署回放的目标误差为零，P99 为 0.95 ms。
+
+已在 2026-11-22 按用户要求切换板端默认入口。板端 aarch64 / ORT 1.23.2 的无动作
+检查通过，476 帧目标误差 3.58e-7 rad，P99 4.04 ms，最大 4.46 ms。旧 22k 包保留，
+回退脚本为 `run_r1_003_standing_22k.sh`。默认入口无动作检查：
+
+```bash
+bash holomotion/scripts/deployment/run_r1_003.sh --check
+```
+
+该选择使用新包内绑定的 `preflight_replay.npz`；官方 Stance、手柄 A 确认和 C++ SDK
+通信逻辑沿用现有入口。本轮只切换默认模型并完成无动作检查，没有启动实机动作。
+
+### 将 003 配方用于其余 Omni largebox 任务
+
+2026-11-22 用户反馈板端这版 003 效果很好，要求其余轨迹沿用训练方式。
+这是用户报告的实机效果，未另行采集实机量化数据。新的独立补训对象为
+Omni `sub10_largebox_032`、`sub10_largebox_087`、`sub10_largebox_089`。
+
+通用参考处理入口为 `holomotion.scripts.training.prepare_r1_box_grasp`：
+保留官方站立起点和头部参考，按每条轨迹推算闭手、搬运、放地后松手的时序；
+重规划双掌至箱体两侧上部中心，保持原脚位姿，并检查关节限位、速度和接触误差。
+此过程会调整抓握参考点，不表示原始重定向接触点逐帧不变。
+训练碰撞箱沿用左右 22.45 cm、前后 24.5 cm、上下 27 cm，质量 0.1 kg；
+评测使用左右 30.5 cm。窄箱训练、腕部位姿模仿权重和无交互奖励的设置沿用 003。
+每条再混入 60 秒静态官方站姿片段。
+
+每条从其原有 20k checkpoint 开始，先补训 Isaac 2k，再补训 MuJoCo Warp 1k。
+`holomotion.scripts.training.run_r1_box_batch --plan <plan.json>` 拥有整个串行队列，
+运行预检、训练、FP32 ONNX 导出、原生 MuJoCo 和 Isaac 完整物理回放，并保存视频。
+评测使用 ORT 1.23.2；Isaac 包含直接执行及站立等待 10/60 秒后执行。
+搬运区间按各自参考抬升高度确定，提前掉箱、掌面滑动、箱体旋转漂移和受控放地
+仍分别检查。训练完成不等于通过双引擎验收。
+
+本批数据位于 `data/omomo-r1/r1_omni_upper_grasp_20261122/`，
+冻结运行计划位于 `not_for_commit/r1_omni_upper_batch_runtime_20261122/plan.json`，
+结果位于 `logs/r1-omni-upper-dual-engine-20261122/`。
+根目录 `status.json` 记录队列进度，各任务目录保存阶段日志、候选模型验收和视频。
+此队列不连接实机，板端已验证的 003 默认模型保持原样。

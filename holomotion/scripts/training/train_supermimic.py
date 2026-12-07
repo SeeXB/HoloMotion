@@ -16,6 +16,11 @@ def build_parser():
     parser.add_argument("--robot-urdf", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument(
+        "--finetune-from",
+        type=Path,
+        help="Transfer models/normalization; reset replay, optimizers, clocks",
+    )
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument(
         "--profile", choices=("paper", "vibed"), default="paper"

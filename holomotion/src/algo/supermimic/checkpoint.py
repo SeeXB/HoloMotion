@@ -23,6 +23,54 @@ RESUME_OVERRIDES = {
 FORMAT = "supermimic_episode_boundary_v1"
 
 
+def initialize_finetuning(checkpoint, learner, specification):
+    """Transfer learned models; use fresh replay, optimizers and clocks."""
+    from holomotion.src.utils import numpy_pickle
+    from holomotion.src.utils.artifacts import fingerprint
+
+    source = torch.load(
+        checkpoint,
+        map_location="cpu",
+        weights_only=False,
+        pickle_module=numpy_pickle,
+    )
+    saved = source["specification"]
+    for field in (
+        "actor_observation_dim",
+        "goal_dim",
+        "robot_contract",
+        "parameters",
+    ):
+        if saved[field] != specification[field]:
+            raise ValueError(f"Fine-tuning model contract changed: {field}")
+    for field in ("profile", "hist", "goal_frames"):
+        if saved["arguments"][field] != specification["arguments"][field]:
+            raise ValueError(
+                f"Fine-tuning observation contract changed: {field}"
+            )
+    # Check all models before mutating any live module.
+    for name in ("wm", "pi", "critic"):
+        target, weights = getattr(learner, name).state_dict(), source[name]
+        if target.keys() != weights.keys() or any(
+            target[key].shape != value.shape or not torch.isfinite(value).all()
+            for key, value in weights.items()
+        ):
+            raise ValueError(f"Invalid fine-tuning weights: {name}")
+    for name in ("wm", "pi", "critic"):
+        getattr(learner, name).load_state_dict(source[name], strict=True)
+    return dict(
+        checkpoint=str(checkpoint),
+        checkpoint_sha256=fingerprint(checkpoint),
+        parent_actor_updates=source["schedule"]["actor_updates"],
+        inherited_models=["world", "actor", "critic"],
+        normalization_inherited=True,
+        optimizers_reset=True,
+        replay_reset=True,
+        update_clocks_reset=True,
+        physical_episodes_reset=True,
+    )
+
+
 def validate_checkpoint(bundle, specification):
     """Reject inference bundles and incompatible data, sources or recipes."""
     if bundle.get("format") != FORMAT:

@@ -119,6 +119,7 @@ class MDP:
         self.num_j = len(default_q)
         self.obs_dim = 3 * self.num_j + 6 + (6 if reference_orientation else 0)
         self.default_q = default_q
+        self.wrist_tracking = None
         mid, half = (kin.q_lo + kin.q_hi) / 2, (kin.q_hi - kin.q_lo) / 2
         self.soft_lo, self.soft_hi = (
             mid - half * cfg.soft_limit_factor,
@@ -144,6 +145,35 @@ class MDP:
             + ([1.0] * 6 if reference_orientation else []),
             device=dev,
         )
+
+    def configure_wrist_tracking(
+        self, *, weight=4.0, position_std=0.05, orientation_std=0.2
+    ):
+        values = torch.tensor([weight, position_std, orientation_std])
+        if not torch.isfinite(values).all() or (values <= 0).any():
+            raise ValueError(
+                "Wrist tracking parameters must be finite and positive"
+            )
+        names = [self.kin.body_names[i] for i in self.kin.tracked_idx]
+        selected = [
+            i
+            for i, name in enumerate(names)
+            if name.endswith("_wrist_roll_link")
+        ]
+        if len(selected) != 2:
+            raise ValueError(
+                "Wrist tracking requires both R1 wrist-roll links"
+            )
+        device = self.default_q.device
+        weights = torch.ones(len(names), device=device)
+        pstd = torch.full_like(weights, self.cfg.body_pos_std)
+        rstd = torch.full_like(weights, self.cfg.body_ori_std)
+        weights[selected], pstd[selected], rstd[selected] = (
+            weight,
+            position_std,
+            orientation_std,
+        )
+        self.wrist_tracking = weights, pstd, rstd
 
     # ---------------- observation ----------------
     def obs(self, S, a_prev, xi, f) -> torch.Tensor:
@@ -183,15 +213,30 @@ class MDP:
             ).squeeze(-1)
         )
         ref_bR = dR.unsqueeze(-3) @ m.body_R[f]
-        e_pos = ((ref_bp - bp) ** 2).sum(-1).mean(-1)
-        e_ori = rot_angle_sq(ref_bR, bR).mean(-1)
+        position_sq = ((ref_bp - bp) ** 2).sum(-1)
+        orientation_sq = rot_angle_sq(ref_bR, bR)
+        e_pos = position_sq.mean(-1)
+        e_ori = orientation_sq.mean(-1)
         e_lv = ((m.body_v[f] - bv) ** 2).sum(-1).mean(-1)
         e_av = ((m.body_w[f] - bw) ** 2).sum(-1).mean(-1)
         e_rp = ((rp - p) ** 2).sum(-1)
         e_ro = rot_angle_sq(rR, R)
+        if self.wrist_tracking is None:
+            r_position = torch.exp(-e_pos / c.body_pos_std**2)
+            r_orientation = torch.exp(-e_ori / c.body_ori_std**2)
+        else:
+            weights, pstd, rstd = self.wrist_tracking
+            r_position = torch.exp(
+                -(position_sq / pstd.square() * weights).sum(-1)
+                / weights.sum()
+            )
+            r_orientation = torch.exp(
+                -(orientation_sq / rstd.square() * weights).sum(-1)
+                / weights.sum()
+            )
         r_track = (
-            torch.exp(-e_pos / c.body_pos_std**2)
-            + torch.exp(-e_ori / c.body_ori_std**2)
+            r_position
+            + r_orientation
             + torch.exp(-e_lv / c.body_linvel_std**2)
             + torch.exp(-e_av / c.body_angvel_std**2)
             + 0.5 * torch.exp(-e_rp / c.root_pos_std**2)

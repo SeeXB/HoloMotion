@@ -16,6 +16,7 @@ class SuperMimicConfig:
     robot_urdf: Path
     output: Path
     resume: Path | None = None
+    finetune_from: Path | None = None
     device: str = "cuda:0"
     profile: str = "paper"
     num_envs: int = 4096
@@ -65,6 +66,7 @@ class SuperMimicConfig:
         converted = dict(values)
         for key in (
             "resume",
+            "finetune_from",
             "manifest",
             "robot_urdf",
             "output",
@@ -76,6 +78,11 @@ class SuperMimicConfig:
         return result
 
     def validate(self):
+        if self.finetune_from is not None:
+            if not self.finetune_from.is_file() or self.resume is not None:
+                raise ValueError(
+                    "Fine-tuning requires an existing checkpoint and no resume"
+                )
         if self.max_actor_updates is not None and (
             type(self.max_actor_updates) is not int
             or self.max_actor_updates < 1

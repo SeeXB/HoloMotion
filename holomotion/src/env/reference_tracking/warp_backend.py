@@ -5,14 +5,54 @@ The backend records physical next states before reset and executes direct PD
 setpoints without the v1 controller's additional delay or randomization.
 """
 
+import tempfile
+import xml.etree.ElementTree as ET
+from functools import lru_cache
+from pathlib import Path
+from types import SimpleNamespace
+
 import mujoco
 import mujoco_warp as mjw
 import torch
 import warp as wp
 
 from .mdp import MAX_STEP_REWARD, flatten_state
-from .robot import G1_JOINT_NAMES, action_scale, default_joint_pos_list
 from .rotations import mat_to_quat, quat_to_mat, so3_exp
+
+
+@lru_cache(maxsize=4)
+def robot_xml(model):
+    with tempfile.TemporaryDirectory(
+        prefix="holomotion-warp-robot-"
+    ) as directory:
+        path = Path(directory) / "robot.xml"
+        mujoco.mj_saveLastXML(str(path), model)
+        return path.read_bytes()
+
+
+def passive_box_model(model, box):
+    if box.get("mesh_path"):
+        raise ValueError("Warp passive box prototype supports a cuboid only")
+    with tempfile.TemporaryDirectory(
+        prefix="holomotion-warp-box-"
+    ) as directory:
+        path = Path(directory) / "scene.xml"
+        tree = ET.ElementTree(ET.fromstring(robot_xml(model)))
+        body = ET.SubElement(
+            tree.getroot().find("worldbody"), "body", name="grip_box"
+        )
+        ET.SubElement(body, "freejoint", name="grip_box_joint")
+        ET.SubElement(
+            body,
+            "geom",
+            name="grip_box_surface",
+            type="box",
+            size=" ".join(str(v / 2) for v in box["size_m"]),
+            mass=str(box["mass_kg"]),
+            friction=f"{box['friction']} .005 .0001",
+        )
+        tree.write(path)
+        return mujoco.MjModel.from_xml_path(str(path))
 
 
 class WarpTrackingBackend:
@@ -33,6 +73,11 @@ class WarpTrackingBackend:
     ):
         if num_envs < 1 or max_episode_steps < 1 or not 0 <= gamma < 1:
             raise ValueError("Invalid physical rollout dimensions")
+        self.contract = mdp.kin.contract
+        self.num_j = len(self.contract.joints)
+        self.has_box = bool(getattr(motion, "box", None))
+        if self.has_box:
+            model = passive_box_model(model, motion.box)
         self.cpu_model, self.motion, self.mdp = model, motion, mdp
         self.N, self.device, self.gamma = num_envs, device, gamma
         self.eval_mode = evaluation
@@ -40,11 +85,9 @@ class WarpTrackingBackend:
         self.reset_noise = not evaluation
         wp.init()
         self.stream = wp.stream_from_torch(torch.cuda.current_stream(device))
-        self.default_q = torch.tensor(default_joint_pos_list(), device=device)
-        self.alpha = torch.tensor(
-            [action_scale(name) for name in G1_JOINT_NAMES], device=device
-        )
-        self._torso_id = model.body("torso_link").id
+        self.default_q = torch.tensor(self.contract.default, device=device)
+        self.alpha = torch.tensor(self.contract.action_scale, device=device)
+        self._torso_id = model.body(self.contract.torso).id
         self._ground_id = model.geom("floor").id
         with wp.ScopedDevice(device), wp.ScopedStream(self.stream):
             self.model = mjw.put_model(
@@ -54,7 +97,14 @@ class WarpTrackingBackend:
             self.model.opt.warn_overflow = 0
             initial = mujoco.MjData(model)
             initial.qpos[:3] = [0, 0, 1.0]
-            initial.qpos[7:] = self.default_q.cpu().numpy()
+            initial.qpos[7 : 7 + self.num_j] = self.default_q.cpu().numpy()
+            if self.has_box:
+                initial.qpos[7 + self.num_j : 10 + self.num_j] = (
+                    motion.box_p[0].cpu().numpy()
+                )
+                initial.qpos[10 + self.num_j : 14 + self.num_j] = (
+                    motion.box_quat[0].cpu().numpy()
+                )
             mujoco.mj_forward(model, initial)
             self.data = mjw.put_data(
                 model, initial, nworld=num_envs, nconmax=nconmax, njmax=njmax
@@ -66,17 +116,29 @@ class WarpTrackingBackend:
         self._friction = wp.to_torch(self.model.geom_friction)
         self._com = wp.to_torch(self.model.body_ipos)
         self._nominal_com = self._com[:, self._torso_id].clone()
-        self.xi = torch.zeros(num_envs, 33, device=device)
+        self.origins = torch.zeros(num_envs, 3, device=device)
+        self.box = None
+        if self.has_box:
+            self.box = SimpleNamespace(
+                data=SimpleNamespace(
+                    root_pos_w=self.qpos[:, 7 + self.num_j : 10 + self.num_j],
+                    root_quat_w=self.qpos[
+                        :, 10 + self.num_j : 14 + self.num_j
+                    ],
+                )
+            )
+            self._box_geom_id = model.geom("grip_box_surface").id
+        self.xi = torch.zeros(num_envs, self.num_j + 4, device=device)
         if not evaluation:
-            self.xi[:, 30:33] = torch.rand(
+            self.xi[:, -3:] = torch.rand(
                 num_envs, 3, device=device
             ) * torch.tensor([0.05, 0.1, 0.1], device=device) - torch.tensor(
                 [0.025, 0.05, 0.05], device=device
             )
-        self._com[:, self._torso_id] = self._nominal_com + self.xi[:, 30:33]
+        self._com[:, self._torso_id] = self._nominal_com + self.xi[:, -3:]
         self.f = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.ep_step = torch.zeros_like(self.f)
-        self.a_prev = torch.zeros(num_envs, 29, device=device)
+        self.a_prev = torch.zeros(num_envs, self.num_j, device=device)
         self.start_bin = torch.zeros_like(self.f)
         self.ep_disc_ret = torch.zeros(num_envs, device=device)
         self.ep_ret = torch.zeros_like(self.ep_disc_ret)
@@ -134,8 +196,8 @@ class WarpTrackingBackend:
             rotation,
             self.qvel[:, :3].clone(),
             angular,
-            self.qpos[:, 7:].clone(),
-            self.qvel[:, 6:].clone(),
+            self.qpos[:, 7 : 7 + self.num_j].clone(),
+            self.qvel[:, 6 : 6 + self.num_j].clone(),
         )
 
     def sample_frames(self, n):
@@ -161,6 +223,12 @@ class WarpTrackingBackend:
     def reset(self, ids, frames=None):
         if not len(ids):
             return
+        if frames is None and self.has_box:
+            frames = self.motion.clip_start[
+                torch.randint(
+                    len(self.motion.names), (len(ids),), device=self.device
+                )
+            ]
         if frames is None:
             frames, bins = self.sample_frames(len(ids))
         else:
@@ -179,14 +247,16 @@ class WarpTrackingBackend:
             rotation = so3_exp(uniform([0.1, 0.1, 0.2])) @ rotation
             v += uniform([0.5, 0.5, 0.2])
             w += uniform([0.52, 0.52, 0.78])
-            q += uniform([0.1] * 29)
+            q += uniform([0.1] * self.num_j)
         q = q.clamp(self.mdp.kin.q_lo, self.mdp.kin.q_hi)
         mask = torch.zeros(self.N, dtype=torch.bool, device=self.device)
         mask[ids] = True
         with wp.ScopedDevice(self.device), wp.ScopedStream(self.stream):
             mjw.reset_data(self.model, self.data, wp.from_torch(mask))
-        self.qpos[ids] = torch.cat((p, mat_to_quat(rotation), q), -1)
-        self.qvel[ids] = torch.cat(
+        self.qpos[ids, : 7 + self.num_j] = torch.cat(
+            (p, mat_to_quat(rotation), q), -1
+        )
+        self.qvel[ids, : 6 + self.num_j] = torch.cat(
             (
                 v,
                 (rotation.transpose(-1, -2) @ w.unsqueeze(-1)).squeeze(-1),
@@ -199,19 +269,30 @@ class WarpTrackingBackend:
         self.start_bin[ids] = bins
         self.ep_disc_ret[ids], self.ep_ret[ids] = 0.0, 0.0
         if self.eval_mode:
-            self.xi[ids, :30] = 0.0
+            self.xi[ids, : self.num_j + 1] = 0.0
             self.xi[ids, 0] = 1.0
         else:
             self.xi[ids, 0] = torch.empty(
                 len(ids), device=self.device
             ).uniform_(0.3, 1.2)
-            self.xi[ids, 1:30] = torch.empty(
-                len(ids), 29, device=self.device
+            self.xi[ids, 1 : self.num_j + 1] = torch.empty(
+                len(ids), self.num_j, device=self.device
             ).uniform_(-0.01, 0.01)
         self._friction[ids, :, 0] = self.xi[ids, :1]
         self._friction[ids, self._ground_id, 0] = (
             1.0 if self.eval_mode else 0.3
         )
+        if self.has_box:
+            self.qpos[ids, 7 + self.num_j : 10 + self.num_j] = (
+                self.motion.box_p[frames]
+            )
+            self.qpos[ids, 10 + self.num_j : 14 + self.num_j] = (
+                self.motion.box_quat[frames]
+            )
+            self.qvel[ids, 6 + self.num_j :] = 0.0
+            self._friction[ids, self._box_geom_id, 0] = self.motion.box[
+                "friction"
+            ]
 
     @torch.no_grad()
     def step(self, action):
@@ -225,7 +306,7 @@ class WarpTrackingBackend:
             self.qpos[ids, 3:7] = torch.tensor(
                 [1.0, 0.0, 0.0, 0.0], device=self.device
             )
-            self.qpos[ids, 7:] = self.default_q
+            self.qpos[ids, 7 : 7 + self.num_j] = self.default_q
             self.qvel[ids] = 0.0
             action = torch.where(self.done_eval[:, None], 0.0, action)
         state, frame = self.state(), self.f.clone()
@@ -235,7 +316,9 @@ class WarpTrackingBackend:
             self.ep_step.clone(),
         )
         self.ctrl.copy_(
-            self.default_q + context[:, 1:30] + self.alpha * action
+            self.default_q
+            + context[:, 1 : self.num_j + 1]
+            + self.alpha * action
         )
         with wp.ScopedDevice(self.device), wp.ScopedStream(self.stream):
             if self.graph is None:

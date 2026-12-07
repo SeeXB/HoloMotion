@@ -137,9 +137,7 @@ def test_failed_simulation_blocks_activation_before_sdk_import(
         lambda _: SimpleNamespace(config={"simulation_passed": False}),
     )
     with pytest.raises(RuntimeError, match="has not passed"):
-        supermimic_r1.run(
-            tmp_path, tmp_path / "absent-sdk", "absent-interface"
-        )
+        supermimic_r1.run(tmp_path, "absent-interface")
 
 
 def test_object_preflight_rejects_penetrating_box_and_preserves_mesh_origin(

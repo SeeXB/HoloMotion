@@ -13,14 +13,38 @@ from holomotion.src.env.reference_tracking.r1_box_contract import (
     use_evaluation_box,
 )
 from holomotion.src.env.reference_tracking.task import load_task
+from holomotion.src.utils import numpy_pickle
 
 
-def export(checkpoint, output):
+def select_reference_manifest(source, clip, output):
+    """Select a deployment clip without modifying the training dataset."""
+    if clip is None:
+        return source
+    metadata = json.loads(source.read_text())
+    if clip not in metadata["clips"]:
+        raise ValueError(f"Unknown deployment clip: {clip}")
+    metadata["clips"] = {clip: metadata["clips"][clip]}
+    metadata["hdf5_shards"] = [
+        {**shard, "file": str((source.parent / shard["file"]).resolve())}
+        for shard in metadata["hdf5_shards"]
+    ]
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / "selected_manifest.json"
+    path.write_text(json.dumps(metadata, indent=2) + "\n")
+    return path
+
+
+def export(checkpoint, output, *, clip=None):
     import onnxruntime as ort
 
     if output.exists() and any(output.iterdir()):
         raise ValueError("Choose an empty export directory")
-    bundle = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    bundle = torch.load(
+        checkpoint,
+        map_location="cpu",
+        weights_only=False,
+        pickle_module=numpy_pickle,
+    )
     spec = bundle["specification"]
     args = spec["arguments"]
     repository = Path(__file__).resolve().parents[3]
@@ -66,7 +90,9 @@ def export(checkpoint, output):
     output.mkdir(parents=True, exist_ok=True)
     _, motion, mdp = load_task(
         robot_urdf=Path(args["robot_urdf"]),
-        manifest=Path(args["manifest"]),
+        manifest=select_reference_manifest(
+            Path(args["manifest"]), clip, output / "kinematics"
+        ),
         output=output / "kinematics",
         device="cpu",
         profile=args["profile"],
@@ -126,14 +152,25 @@ def export(checkpoint, output):
         else None
     )
     checkpoint_digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    unbound_evaluation = None
+    if evaluation and evaluation.get("checkpoint_sha256") != checkpoint_digest:
+        # Preserve historical reports, but only bind evidence that names the
+        # exact weights being exported. Unqualified bundles remain usable for
+        # simulation; real-robot preflight still requires qualification.
+        unbound_evaluation, evaluation = evaluation, None
     simulation_passed = bool(
         evaluation
         and evaluation.get("checkpoint_sha256") == checkpoint_digest
         and evaluation.get("failed_clips") == 0
-        and evaluation.get("evaluated_clips") == len(motion.names)
+        and evaluation.get("evaluated_clips")
+        == len(json.loads(Path(args["manifest"]).read_text())["clips"])
+        and {v["name"] for v in evaluation.get("clips", [])}.issuperset(
+            motion.names
+        )
         and all(
             clip.get("box_lift", {}).get("lifted", False)
             for clip in evaluation.get("clips", [])
+            if clip["name"] in motion.names
         )
     )
     np.savez_compressed(
@@ -162,6 +199,10 @@ def export(checkpoint, output):
         reconstruction_source_sha256=reconstruction_sources,
         simulation_passed=simulation_passed,
         simulation_evaluation=evaluation,
+        unbound_training_evaluation=unbound_evaluation,
+        checkpoint_loader_source_sha256=hashlib.sha256(
+            Path(numpy_pickle.__file__).read_bytes()
+        ).hexdigest(),
         onnx_max_abs_error=maximum,
         parity_samples=20,
         files={
@@ -172,6 +213,8 @@ def export(checkpoint, output):
         training_box=training_box,
         box_profile=box_profile,
         real_robot_validated=False,
+        reference_clip=motion.names[0],
+        initialization=spec.get("initialization"),
     )
     reference_manifest = json.loads(Path(args["manifest"]).read_text())
     provenance = reference_manifest.get("provenance", {})
@@ -197,5 +240,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--clip")
     options = parser.parse_args()
-    print(json.dumps(export(options.checkpoint, options.output), indent=2))
+    print(
+        json.dumps(
+            export(options.checkpoint, options.output, clip=options.clip),
+            indent=2,
+        )
+    )

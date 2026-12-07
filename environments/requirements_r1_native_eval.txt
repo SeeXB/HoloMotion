@@ -1,0 +1,4 @@
+# Native MuJoCo qualification of the R1 003 FP32 artifact.
+# Install in an independent environment or --target overlay, not over Isaac.
+mujoco==3.16.0
+onnxruntime==1.23.2

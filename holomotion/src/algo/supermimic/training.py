@@ -44,6 +44,7 @@ def run(args, *, launched=None):
     )
     from holomotion.src.algo.supermimic.checkpoint import (
         capture_learning_state,
+        initialize_finetuning,
         restore_learning_state,
         validate_checkpoint,
     )
@@ -92,7 +93,14 @@ def run(args, *, launched=None):
             for name in (
                 "prepare_supermimic_r1_omni.py",
                 "prepare_r1_stance_grip.py",
+                "prepare_r1_grip_finetune.py",
+                "prepare_r1_upper_grasp.py",
+                "prepare_r1_box_grasp.py",
+                "prepare_r1_grasp_offset.py",
                 "prepare_r1_fixed_contacts.py",
+                "prepare_r1_standing_finetune.py",
+                "run_r1_standing_finetune.py",
+                "run_r1_box_batch.py",
                 "run_supermimic_r1_trajectory.py",
                 "run_supermimic_r1_batch.py",
                 "queue_r1_after_omni.py",
@@ -105,6 +113,12 @@ def run(args, *, launched=None):
             for name in (
                 "evaluate_supermimic_snapshot.py",
                 "evaluate_supermimic_onnx.py",
+                "evaluate_r1_standing_hold.py",
+                "evaluate_r1_mujoco.py",
+                "assess_r1_box_stability.py",
+                "r1_box_fixture.py",
+                "rebind_r1_reference.py",
+                "render_r1_physical_trace.py",
                 "render_omomo_reference.py",
                 "render_omomo_rollout.py",
                 "render_r1_reference.py",
@@ -113,6 +127,7 @@ def run(args, *, launched=None):
         *sorted((repository / "holomotion/src/deployment").glob("*.py")),
         repository / "runtime_provenance.json",
         repository / "holomotion/src/utils/artifacts.py",
+        repository / "holomotion/src/utils/numpy_pickle.py",
         repository / "holomotion/src/training/h5_dataloader.py",
         repository / "holomotion/src/training/reference_fk.py",
     ]
@@ -177,6 +192,7 @@ def run(args, *, launched=None):
                 args.manifest,
                 args.robot_urdf,
                 *shards,
+                *([args.finetune_from] if args.finetune_from else []),
                 *robot_meshes,
                 *(
                     [Path(motion.box["mesh_path"])]
@@ -331,6 +347,10 @@ def run(args, *, launched=None):
             ("critic", learner.critic),
         )
     }
+    if args.finetune_from is not None:
+        specification["initialization"] = initialize_finetuning(
+            args.finetune_from, learner, specification
+        )
     atomic_json(args.output / "specification.json", specification)
     resumed = None
     if args.resume is not None:
@@ -388,6 +408,9 @@ def run(args, *, launched=None):
             rollout_file=trace_path.name,
             rollout_sha256=fingerprint(trace_path),
         )
+        checkpoint_path = args.output / f"checkpoint_{label}.pt"
+        if checkpoint_path.is_file():
+            result["checkpoint_sha256"] = fingerprint(checkpoint_path)
         result.update(
             label=label,
             training_wall_s=training_before,

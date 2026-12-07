@@ -1,0 +1,91 @@
+{
+  "schema": "r1_tasks_v1",
+  "default_task": "003",
+  "tasks": {
+    "003": {
+      "bundle": "models/r1/sub3_largebox_003_dual_engine_fp32_26k_20261122",
+      "reference_clip": "sub3_largebox_003",
+      "bundle_env": "R1_003_BUNDLE",
+      "replay_env": "R1_003_REPLAY",
+      "preflight_output": "not_for_commit/r1_deploy/validation/sub3_largebox_003_dual_engine_fp32_26k_20261122_preflight_latest.json"
+    },
+    "032": {
+      "bundle": "models/r1/sub10_largebox_032_midline_entry_left9_bounded_final26k_fp32_20261124",
+      "reference_clip": "sub10_largebox_032",
+      "experimental_authorization": "models/r1/sub10_largebox_032_midline_entry_left9_bounded_final26k_fp32_20261124/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/032_midline9_20261124_preflight_latest.json"
+    },
+    "087": {
+      "bundle": "models/r1/sub10_largebox_087_center_side_final27k_fp32_20261123",
+      "reference_clip": "sub10_largebox_087",
+      "experimental_authorization": "models/r1/sub10_largebox_087_center_side_final27k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/sub10_largebox_087_center_side_final27k_fp32_20261123_preflight_latest.json"
+    },
+    "089": {
+      "bundle": "models/r1/sub10_largebox_089_center_precision_final25p5k_fp32_20261123",
+      "reference_clip": "sub10_largebox_089",
+      "experimental_authorization": "models/r1/sub10_largebox_089_center_precision_final25p5k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/sub10_largebox_089_center_precision_final25p5k_fp32_20261123_preflight_latest.json"
+    },
+    "003-20k": {
+      "bundle": "models/r1/sub3_largebox_003_20k_fp32",
+      "reference_clip": "sub3_largebox_003",
+      "replay": "not_for_commit/r1_deploy/validation/003_replay.npz",
+      "preflight_output": "not_for_commit/r1_deploy/validation/003_preflight_latest.json"
+    },
+    "003-22k": {
+      "bundle": "models/r1/sub3_largebox_003_standing_22k_fp32",
+      "reference_clip": "sub3_largebox_003",
+      "replay": "not_for_commit/r1_deploy/validation/003_standing_22k_replay.npz",
+      "preflight_output": "not_for_commit/r1_deploy/validation/003_standing_22k_preflight_latest.json"
+    },
+    "032-23k": {
+      "bundle": "models/r1/sub10_largebox_032_omni_final23k_fp32_20261123",
+      "reference_clip": "sub10_largebox_032",
+      "experimental_authorization": "models/r1/sub10_largebox_032_omni_final23k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/032_omni_final23k_preflight_latest.json"
+    },
+    "087-23k": {
+      "bundle": "models/r1/sub10_largebox_087_omni_final23k_fp32_20261123",
+      "reference_clip": "sub10_largebox_087",
+      "experimental_authorization": "models/r1/sub10_largebox_087_omni_final23k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/087_omni_final23k_preflight_latest.json"
+    },
+    "087-26k": {
+      "bundle": "models/r1/sub10_largebox_087_grasp_offset_final26k_fp32_20261123",
+      "reference_clip": "sub10_largebox_087",
+      "experimental_authorization": "models/r1/sub10_largebox_087_grasp_offset_final26k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/087_grasp_offset_final26k_preflight_latest.json"
+    },
+    "032-26k": {
+      "bundle": "models/r1/sub10_largebox_032_train245_final26k_fp32_20261123",
+      "reference_clip": "sub10_largebox_032",
+      "experimental_authorization": "models/r1/sub10_largebox_032_train245_final26k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/sub10_largebox_032_train245_final26k_fp32_20261123_preflight_latest.json"
+    },
+    "087-27k": {
+      "bundle": "models/r1/sub10_largebox_087_center_side_final27k_fp32_20261123",
+      "reference_clip": "sub10_largebox_087",
+      "experimental_authorization": "models/r1/sub10_largebox_087_center_side_final27k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/sub10_largebox_087_center_side_final27k_fp32_20261123_preflight_latest.json"
+    },
+    "089-23k": {
+      "bundle": "models/r1/sub10_largebox_089_omni_final23k_fp32_20261123",
+      "reference_clip": "sub10_largebox_089",
+      "experimental_authorization": "models/r1/sub10_largebox_089_omni_final23k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/089_omni_final23k_preflight_latest.json"
+    },
+    "089-25p5k": {
+      "bundle": "models/r1/sub10_largebox_089_center_precision_final25p5k_fp32_20261123",
+      "reference_clip": "sub10_largebox_089",
+      "experimental_authorization": "models/r1/sub10_largebox_089_center_precision_final25p5k_fp32_20261123/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/sub10_largebox_089_center_precision_final25p5k_fp32_20261123_preflight_latest.json"
+    },
+    "032-midline9": {
+      "bundle": "models/r1/sub10_largebox_032_midline_entry_left9_bounded_final26k_fp32_20261124",
+      "reference_clip": "sub10_largebox_032",
+      "experimental_authorization": "models/r1/sub10_largebox_032_midline_entry_left9_bounded_final26k_fp32_20261124/experiment_authorization.json",
+      "preflight_output": "not_for_commit/r1_deploy/validation/032_midline9_20261124_preflight_latest.json"
+    }
+  }
+}

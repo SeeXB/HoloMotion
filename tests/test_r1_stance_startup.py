@@ -20,7 +20,7 @@ def test_missing_stance_provenance_blocks_before_hardware_import(monkeypatch):
         ),
     )
     with pytest.raises(RuntimeError, match="grounded official Stance"):
-        supermimic_r1.run(None, None, "not-a-hardware-interface")
+        supermimic_r1.run(None, "not-a-hardware-interface")
 
 
 def test_actor_can_refresh_feedback_without_advancing_reference():
@@ -80,7 +80,7 @@ def test_stand_and_terminal_hold_keep_refreshing_live_policy(monkeypatch):
         send_low_command=lambda q, qd, tau: commands.append(q.copy()),
     )
     actor = Actor()
-    supermimic_r1.stream_policy(hardware, actor, np.zeros(26), np.zeros(26))
+    supermimic_r1.stream_policy(hardware, actor, np.zeros(26))
     assert calls[:2] == [(0, False), (0, False)]
     assert calls[2:4] == [(0, True), (1, True)]
     assert calls[4:] == [(2, False), (2, False)]
