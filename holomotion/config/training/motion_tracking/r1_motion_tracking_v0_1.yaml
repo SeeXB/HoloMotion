@@ -1,0 +1,75 @@
+# @package _global_
+
+defaults:
+  - /training: train_base
+  - /algo: ppo
+  - /robot: unitree/R1/26dof/26dof_training_isaaclab
+  - /env: motion_tracking
+  - /env/terminations: termination_motion_tracking
+  - /env/observations: motion_tracking/obs_motion_tracking_mlp
+  - /env/rewards: motion_tracking/rew_motion_tracking
+  - /env/domain_randomization: NO_domain_rand
+  - /env/terrain: isaaclab_plane
+  - /modules: motion_tracking/motion_tracking_mlp
+  - _self_
+
+project_name: HoloMotionR1
+experiment_name: r1_tracking_smoke
+num_envs: 1
+headless: true
+train_hdf5_roots: ???
+
+mujoco_eval:
+  enabled: false
+
+terrain:
+  generator:
+    color_scheme: none
+
+env:
+  config:
+    seed: 42
+    commands:
+      ref_motion:
+        params:
+          debug_vis: false
+          use_fused_actor_observation: false
+
+rewards:
+  local_reward_point_body_pos_tracking_exp:
+    params:
+      reward_point_body:
+        - waist_yaw_link
+        - left_wrist_roll_link
+        - right_wrist_roll_link
+        - left_ankle_roll_link
+        - right_ankle_roll_link
+      reward_point_body_offset:
+        - [0.0, 0.0, 0.0]
+        - [0.0, 0.0, 0.0]
+        - [0.0, 0.0, 0.0]
+        - [0.0, 0.0, 0.0]
+        - [0.0, 0.0, 0.0]
+
+obs:
+  context_length: 1
+  n_fut_frames: 5
+
+modules:
+  actor:
+    layer_config:
+      hidden_dims: [256, 128]
+  critic:
+    layer_config:
+      hidden_dims: [256, 128]
+
+algo:
+  config:
+    num_learning_iterations: 1
+    num_learning_epochs: 1
+    log_interval: 1
+    save_interval: 1
+    dynamo_backend: null
+    export_policy: false
+    init_at_random_ep_len: false
+    init_noise_std: 0.3

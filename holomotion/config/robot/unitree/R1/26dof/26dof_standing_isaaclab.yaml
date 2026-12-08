@@ -1,0 +1,23 @@
+# @package _global_
+
+defaults:
+  - /robot/unitree/R1/26dof/26dof_training_isaaclab
+  - _self_
+
+robot:
+  init_state:
+    # This simulated pose places the official sole meshes 4 mm above ground.
+    pos: [0.0, 0.0, 0.742585]
+    default_joint_angles:
+      left_hip_pitch_joint: -0.25
+      right_hip_pitch_joint: -0.25
+      left_knee_joint: 0.30
+      right_knee_joint: 0.30
+      left_ankle_pitch_joint: -0.05
+      right_ankle_pitch_joint: -0.05
+      left_shoulder_roll_joint: 0.15
+      right_shoulder_roll_joint: -0.15
+  actuators:
+    all_joints:
+      stiffness: 100.0
+      damping: 6.0

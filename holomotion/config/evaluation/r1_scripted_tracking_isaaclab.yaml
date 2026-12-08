@@ -1,0 +1,23 @@
+# @package _global_
+
+defaults:
+  - eval_isaaclab
+  - override /robot: unitree/R1/26dof/26dof_standing_isaaclab
+  - _self_
+
+project_name: HoloMotionR1
+experiment_name: r1_scripted_replay
+num_envs: 1
+headless: true
+dump_npzs: true
+
+robot:
+  motion:
+    dataloader:
+      num_workers: 0
+      timeout: 0
+
+terrain:
+  generator:
+    color_scheme: none
+    border_width: 5.0

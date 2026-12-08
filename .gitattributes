@@ -26,6 +26,7 @@ assets/media/g1_modular_configurations.jpg -filter -diff -merge -text
 
 # Preserve third-party notices exactly as distributed.
 holoboxing/viewer/notices/* -whitespace
+assets/robots/unitree/R1/26dof/official_r1_description/R1.urdf -text whitespace=cr-at-eol
 
 # Keep the compact training-reward documentation figure directly in Git.
 docs/media/supermimic_training_reward_20261024.png -filter -diff -merge -text

@@ -1,0 +1,28 @@
+# @package _global_
+
+defaults:
+  - r1_motion_tracking_v0_1
+  - override /robot: unitree/R1/26dof/26dof_standing_isaaclab
+  - _self_
+
+experiment_name: r1_scripted_tracking
+num_envs: 192
+
+robot:
+  motion:
+    max_frame_length: 400
+    dataloader:
+      num_workers: 0
+      timeout: 0
+
+terrain:
+  generator:
+    border_width: 5.0
+
+algo:
+  config:
+    num_learning_iterations: 96
+    num_learning_epochs: 2
+    save_interval: 24
+    log_interval: 8
+    init_noise_std: 0.15

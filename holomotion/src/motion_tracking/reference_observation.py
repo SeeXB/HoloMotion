@@ -168,8 +168,9 @@ def _reference_dof_velocity_kernel(
     dof_vel: wp.array3d(dtype=float),
 ):
     index = wp.tid()
-    dof = index % REFERENCE_DOF_DIM
-    frame_batch = index // REFERENCE_DOF_DIM
+    dof_dim = dof_vel.shape[2]
+    dof = index % dof_dim
+    frame_batch = index // dof_dim
     batch = frame_batch // sequence_length
     frame = frame_batch - batch * sequence_length
 
@@ -185,10 +186,13 @@ def _reference_dof_velocity_kernel(
     ) / dt
 
 
-def _validate_qpos_shape(shape: tuple[int, ...]) -> None:
-    if len(shape) != 3 or shape[-1] != REFERENCE_QPOS_DIM:
+def _validate_qpos_shape(
+    shape: tuple[int, ...], dof_dim: int = REFERENCE_DOF_DIM
+) -> None:
+    qpos_dim = ROOT_QUAT_SLICE.stop + dof_dim
+    if len(shape) != 3 or shape[-1] != qpos_dim:
         raise ValueError(
-            f"reference_qpos must be [B,T,{REFERENCE_QPOS_DIM}], got {shape}"
+            f"reference_qpos must be [B,T,{qpos_dim}], got {shape}"
         )
     if shape[1] <= 0:
         raise ValueError(
@@ -265,6 +269,7 @@ def derive_reference_kinematics_torch(
     *,
     sample_time=None,
     fps: float = 50.0,
+    dof_dim: int = REFERENCE_DOF_DIM,
 ) -> ReferenceKinematics:
     import torch
 
@@ -275,7 +280,9 @@ def derive_reference_kinematics_torch(
         qpos = qpos.unsqueeze(0)
     if qpos.dtype != torch.float32 or not qpos.is_contiguous():
         qpos = qpos.to(dtype=torch.float32).contiguous()
-    _validate_qpos_shape(tuple(qpos.shape))
+    if dof_dim <= 0:
+        raise ValueError(f"dof_dim must be positive, got {dof_dim}")
+    _validate_qpos_shape(tuple(qpos.shape), dof_dim)
     batch, frames, _ = qpos.shape
     if sample_time is None:
         one = torch.arange(
@@ -293,11 +300,8 @@ def derive_reference_kinematics_torch(
             )
 
     outputs = [
-        torch.empty((batch, frames, REFERENCE_DOF_DIM), device=qpos.device),
-        *[
-            torch.empty((batch, frames, 3), device=qpos.device)
-            for _ in range(5)
-        ],
+        qpos.new_empty((batch, frames, dof_dim)),
+        *[qpos.new_empty((batch, frames, 3)) for _ in range(5)],
     ]
     device = wp.device_from_torch(qpos.device)
     qpos_wp = wp.from_torch(qpos, dtype=wp.float32)
@@ -311,7 +315,7 @@ def derive_reference_kinematics_torch(
     )
     wp.launch(
         _reference_dof_velocity_kernel,
-        dim=batch * frames * REFERENCE_DOF_DIM,
+        dim=batch * frames * dof_dim,
         inputs=[qpos_wp, times_wp, frames, output_wp[0]],
         device=device,
     )

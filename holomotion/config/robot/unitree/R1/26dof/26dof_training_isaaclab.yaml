@@ -1,0 +1,351 @@
+# @package _global_
+
+# R1-specific contract derived from the pinned official URDF. Keep this file
+# independent from the G1 configuration because the R1 has two waist joints,
+# one wrist-roll joint per arm, and two articulated head joints.
+robot:
+  humanoid_type: unitree/R1/26dof
+  dof_obs_size: 26
+  actions_dim: 26
+  num_bodies: 27
+  num_extend_bodies: 0
+  root_name: pelvis_link
+  torso_name: waist_yaw_link
+  anchor_body: waist_yaw_link
+  undesired_contacts_regrex: "^(?!left_ankle_roll_link$)(?!right_ankle_roll_link$)(?!left_wrist_roll_link$)(?!right_wrist_roll_link$).+$"
+
+  key_bodies:
+    - pelvis_link
+    - left_hip_roll_link
+    - left_knee_link
+    - left_ankle_roll_link
+    - right_hip_roll_link
+    - right_knee_link
+    - right_ankle_roll_link
+    - waist_yaw_link
+    - left_shoulder_roll_link
+    - left_elbow_link
+    - left_wrist_roll_link
+    - right_shoulder_roll_link
+    - right_elbow_link
+    - right_wrist_roll_link
+    - head_yaw_link
+
+  key_dofs:
+    - left_knee_joint
+    - right_knee_joint
+    - left_elbow_joint
+    - right_elbow_joint
+
+  dof_names:
+    - left_hip_pitch_joint
+    - left_hip_roll_joint
+    - left_hip_yaw_joint
+    - left_knee_joint
+    - left_ankle_pitch_joint
+    - left_ankle_roll_joint
+    - right_hip_pitch_joint
+    - right_hip_roll_joint
+    - right_hip_yaw_joint
+    - right_knee_joint
+    - right_ankle_pitch_joint
+    - right_ankle_roll_joint
+    - waist_roll_joint
+    - waist_yaw_joint
+    - left_shoulder_pitch_joint
+    - left_shoulder_roll_joint
+    - left_shoulder_yaw_joint
+    - left_elbow_joint
+    - left_wrist_roll_joint
+    - right_shoulder_pitch_joint
+    - right_shoulder_roll_joint
+    - right_shoulder_yaw_joint
+    - right_elbow_joint
+    - right_wrist_roll_joint
+    - head_pitch_joint
+    - head_yaw_joint
+
+  arm_dof_names:
+    - left_shoulder_pitch_joint
+    - left_shoulder_roll_joint
+    - left_shoulder_yaw_joint
+    - left_elbow_joint
+    - left_wrist_roll_joint
+    - right_shoulder_pitch_joint
+    - right_shoulder_roll_joint
+    - right_shoulder_yaw_joint
+    - right_elbow_joint
+    - right_wrist_roll_joint
+
+  waist_dof_names:
+    - waist_roll_joint
+    - waist_yaw_joint
+
+  leg_dof_names:
+    - left_hip_pitch_joint
+    - left_hip_roll_joint
+    - left_hip_yaw_joint
+    - left_knee_joint
+    - left_ankle_pitch_joint
+    - left_ankle_roll_joint
+    - right_hip_pitch_joint
+    - right_hip_roll_joint
+    - right_hip_yaw_joint
+    - right_knee_joint
+    - right_ankle_pitch_joint
+    - right_ankle_roll_joint
+
+  head_dof_names:
+    - head_pitch_joint
+    - head_yaw_joint
+
+  left_arm_dof_names:
+    - left_shoulder_pitch_joint
+    - left_shoulder_roll_joint
+    - left_shoulder_yaw_joint
+    - left_elbow_joint
+    - left_wrist_roll_joint
+
+  right_arm_dof_names:
+    - right_shoulder_pitch_joint
+    - right_shoulder_roll_joint
+    - right_shoulder_yaw_joint
+    - right_elbow_joint
+    - right_wrist_roll_joint
+
+  left_leg_dof_names:
+    - left_hip_pitch_joint
+    - left_hip_roll_joint
+    - left_hip_yaw_joint
+    - left_knee_joint
+    - left_ankle_pitch_joint
+    - left_ankle_roll_joint
+
+  right_leg_dof_names:
+    - right_hip_pitch_joint
+    - right_hip_roll_joint
+    - right_hip_yaw_joint
+    - right_knee_joint
+    - right_ankle_pitch_joint
+    - right_ankle_roll_joint
+
+  upper_body_dof_names: ${robot.arm_dof_names}
+  lower_body_dof_names:
+    - left_hip_pitch_joint
+    - left_hip_roll_joint
+    - left_hip_yaw_joint
+    - left_knee_joint
+    - left_ankle_pitch_joint
+    - left_ankle_roll_joint
+    - right_hip_pitch_joint
+    - right_hip_roll_joint
+    - right_hip_yaw_joint
+    - right_knee_joint
+    - right_ankle_pitch_joint
+    - right_ankle_roll_joint
+    - waist_roll_joint
+    - waist_yaw_joint
+
+  arm_body_names:
+    - left_shoulder_pitch_link
+    - left_shoulder_roll_link
+    - left_shoulder_yaw_link
+    - left_elbow_link
+    - left_wrist_roll_link
+    - right_shoulder_pitch_link
+    - right_shoulder_roll_link
+    - right_shoulder_yaw_link
+    - right_elbow_link
+    - right_wrist_roll_link
+
+  torso_body_names:
+    - pelvis_link
+    - waist_roll_link
+    - waist_yaw_link
+
+  leg_body_names:
+    - left_hip_pitch_link
+    - left_hip_roll_link
+    - left_hip_yaw_link
+    - left_knee_link
+    - left_ankle_pitch_link
+    - left_ankle_roll_link
+    - right_hip_pitch_link
+    - right_hip_roll_link
+    - right_hip_yaw_link
+    - right_knee_link
+    - right_ankle_pitch_link
+    - right_ankle_roll_link
+
+  left_arm_body_names:
+    - left_shoulder_pitch_link
+    - left_shoulder_roll_link
+    - left_shoulder_yaw_link
+    - left_elbow_link
+    - left_wrist_roll_link
+
+  right_arm_body_names:
+    - right_shoulder_pitch_link
+    - right_shoulder_roll_link
+    - right_shoulder_yaw_link
+    - right_elbow_link
+    - right_wrist_roll_link
+
+  left_leg_body_names:
+    - left_hip_pitch_link
+    - left_hip_roll_link
+    - left_hip_yaw_link
+    - left_knee_link
+    - left_ankle_pitch_link
+    - left_ankle_roll_link
+  right_leg_body_names:
+    - right_hip_pitch_link
+    - right_hip_roll_link
+    - right_hip_yaw_link
+    - right_knee_link
+    - right_ankle_pitch_link
+    - right_ankle_roll_link
+
+  body_names:
+    - pelvis_link
+    - left_hip_pitch_link
+    - left_hip_roll_link
+    - left_hip_yaw_link
+    - left_knee_link
+    - left_ankle_pitch_link
+    - left_ankle_roll_link
+    - right_hip_pitch_link
+    - right_hip_roll_link
+    - right_hip_yaw_link
+    - right_knee_link
+    - right_ankle_pitch_link
+    - right_ankle_roll_link
+    - waist_roll_link
+    - waist_yaw_link
+    - left_shoulder_pitch_link
+    - left_shoulder_roll_link
+    - left_shoulder_yaw_link
+    - left_elbow_link
+    - left_wrist_roll_link
+    - right_shoulder_pitch_link
+    - right_shoulder_roll_link
+    - right_shoulder_yaw_link
+    - right_elbow_link
+    - right_wrist_roll_link
+    - head_pitch_link
+    - head_yaw_link
+
+  init_state:
+    pos: [0.0, 0.0, 0.8]
+    rot: [0.0, 0.0, 0.0, 1.0]
+    lin_vel: [0.0, 0.0, 0.0]
+    ang_vel: [0.0, 0.0, 0.0]
+    # Zero is an explicit asset-validation pose. A measured standing pose is
+    # a separate calibration step and must not be copied from G1.
+    default_joint_angles:
+      left_hip_pitch_joint: 0.0
+      left_hip_roll_joint: 0.0
+      left_hip_yaw_joint: 0.0
+      left_knee_joint: 0.0
+      left_ankle_pitch_joint: 0.0
+      left_ankle_roll_joint: 0.0
+      right_hip_pitch_joint: 0.0
+      right_hip_roll_joint: 0.0
+      right_hip_yaw_joint: 0.0
+      right_knee_joint: 0.0
+      right_ankle_pitch_joint: 0.0
+      right_ankle_roll_joint: 0.0
+      waist_roll_joint: 0.0
+      waist_yaw_joint: 0.0
+      left_shoulder_pitch_joint: 0.0
+      left_shoulder_roll_joint: 0.0
+      left_shoulder_yaw_joint: 0.0
+      left_elbow_joint: 0.0
+      left_wrist_roll_joint: 0.0
+      right_shoulder_pitch_joint: 0.0
+      right_shoulder_roll_joint: 0.0
+      right_shoulder_yaw_joint: 0.0
+      right_elbow_joint: 0.0
+      right_wrist_roll_joint: 0.0
+      head_pitch_joint: 0.0
+      head_yaw_joint: 0.0
+
+  actuators:
+    actuator_type: implicit
+    action_scale: 0.1 # rad per unit of policy output for the smoke recipe
+    all_joints:
+      joint_names_expr: [".*"]
+      effort_limit_sim:
+        ".*_hip_.*_joint": 60.0
+        ".*_knee_joint": 60.0
+        ".*_ankle_.*_joint": 50.0
+        "waist_.*_joint": 60.0
+        ".*_shoulder_pitch_joint": 60.0
+        ".*_shoulder_roll_joint": 60.0
+        ".*_shoulder_yaw_joint": 33.0
+        ".*_elbow_joint": 33.0
+        ".*_wrist_roll_joint": 33.0
+        "head_pitch_joint": 33.0
+        "head_yaw_joint": 0.86
+      velocity_limit_sim:
+        ".*_hip_.*_joint": 18.8
+        ".*_knee_joint": 18.8
+        ".*_ankle_.*_joint": 30.0
+        "waist_roll_joint": 18.8
+        "waist_yaw_joint": 18.7
+        ".*_shoulder_pitch_joint": 18.7
+        ".*_shoulder_roll_joint": 18.7
+        ".*_shoulder_yaw_joint": 33.4
+        ".*_elbow_joint": 33.4
+        ".*_wrist_roll_joint": 33.4
+        "head_pitch_joint": 33.4
+        "head_yaw_joint": 11.0
+      # Initial simulation gains. Calibrate against the standing tests.
+      stiffness: 40.0
+      damping: 2.0
+      armature: 0.01
+
+  dof_sign_by_name: null # R1 reflection map has yet to be validated.
+
+  asset:
+    asset_root: "./"
+    urdf_file: "assets/robots/unitree/R1/26dof/official_r1_description/R1.urdf"
+    usd_cache_root: "logs/r1_asset/usd"
+    force_usd_conversion: false
+
+  extend_config: []
+
+  motion:
+    asset:
+      assetRoot: "./"
+      assetFileName: ${robot.asset.urdf_file}
+    sampling_strategy: ${algo.config.sampling_strategy}
+    weighted_bin: ${algo.config.weighted_bin}
+    curriculum: ${algo.config.curriculum}
+    dump_sampled_motion_keys: false
+    dump_sampled_motion_keys_interval: 1
+    dump_sampled_motion_keys_dir: sampled_motion_cache_keys
+    max_frame_length: 300
+    min_frame_length: 50
+    handpicked_motion_names: null
+    excluded_motion_names: null
+    world_frame_normalization: true
+    backend: hdf5_v2
+    train_hdf5_roots: ${train_hdf5_roots}
+    val_hdf5_roots: ${train_hdf5_roots}
+    dof_names: ${robot.dof_names}
+    body_names: ${robot.body_names}
+    key_bodies: ${robot.key_bodies}
+    extend_config: ${robot.extend_config}
+    dataloader:
+      num_workers: 2
+      prefetch_factor: 1
+      pin_memory: true
+      persistent_workers: false
+      timeout: 600
+    fk_robot_file_path: ${robot.asset.urdf_file}
+    cache:
+      batch_progress_bar: false
+      max_num_clips: ${num_envs}
+      device: cuda
+      swap_interval_steps: ${robot.motion.max_frame_length}

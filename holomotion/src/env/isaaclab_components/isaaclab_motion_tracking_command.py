@@ -1817,6 +1817,7 @@ class RefMotionCommand(CommandTerm):
         full = derive_reference_kinematics_torch(
             reference_qpos,
             fps=float(self.cfg.target_fps),
+            dof_dim=len(self.urdf_dof_names),
         )
         end = 2 + int(self.cfg.n_fut_frames)
         result = full.sliced((slice(None), slice(1, end)))
@@ -1875,7 +1876,9 @@ class RefMotionCommand(CommandTerm):
         self,
         name: str,
         prefix: str = "ref_",
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | None:
+        if not self.cfg.use_fused_actor_observation:
+            return None
         cache = getattr(self, "_reference_observation_cache", None)
         if cache is None:
             cache = {}
@@ -3657,6 +3660,8 @@ class MotionCommandCfg(CommandTermCfg):
     n_fut_frames: int = MISSING
     target_fps: int = MISSING
 
+    # The fused Warp kernel has a fixed 29-DOF observation layout.
+    use_fused_actor_observation: bool = True
     link_observation: dict = {}
 
     anchor_bodylink_name: str = "pelvis"

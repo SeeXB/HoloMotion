@@ -39,6 +39,7 @@ log/
 *.obj
 *.dae
 *.STL
+!assets/robots/unitree/R1/**/*.STL
 
 # ignore video, image, etc.
 *.mp4

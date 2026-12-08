@@ -39,6 +39,27 @@ class ReferenceObservationTests(unittest.TestCase):
             atol=0.0,
         )
 
+    def test_torch_derives_velocity_for_r1_joint_count(self):
+        import torch
+
+        frames = 4
+        dof_dim = 26
+        time = torch.tensor([[0.0, 0.02, 0.05, 0.09], [0.0, 0.01, 0.04, 0.1]])
+        rates = torch.arange(1, 2 * dof_dim + 1, dtype=torch.float32).reshape(
+            2, dof_dim
+        )
+        qpos = torch.zeros((2, frames, 7 + dof_dim), dtype=torch.float32)
+        qpos[..., 3] = 1.0
+        qpos[..., 7:] = time[..., None] * rates[:, None, :]
+
+        result = derive_reference_kinematics_torch(
+            qpos, sample_time=time, dof_dim=dof_dim
+        )
+
+        torch.testing.assert_close(
+            result.dof_vel, rates[:, None, :].expand(-1, frames, -1)
+        )
+
     def test_torch_gpu_matches_numpy(self):
         import torch
 
