@@ -586,6 +586,8 @@ class RolloutStorage(nn.Module):
         self,
         num_mini_batches: int,
         num_epochs: int,
+        *,
+        generator: torch.Generator | None = None,
     ) -> Generator[PpoTransition, None, None]:
         if self.step != self.num_transitions_per_env:
             raise RuntimeError(
@@ -603,6 +605,7 @@ class RolloutStorage(nn.Module):
             batch_size,
             requires_grad=False,
             device=self.device,
+            generator=generator,
         )[: effective_num_mini_batches * mini_batch_size]
 
         flat = self.data.flatten(0, 1)  # [T * N, ...]

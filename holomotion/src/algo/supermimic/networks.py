@@ -102,7 +102,7 @@ def integrate_velocity_delta(S, delta, dt, coeff):
     velocities use the full delta. The original 71-D state contract is kept.
     """
     p, R, v, w, q, qd = S
-    dv, dw, dqd = delta.split((3, 3, NUM_J), dim=-1)
+    dv, dw, dqd = delta.split((3, 3, q.shape[-1]), dim=-1)
     dv_world = (R @ dv.unsqueeze(-1)).squeeze(-1)
     dw_world = (R @ dw.unsqueeze(-1)).squeeze(-1)
     w_body = (R.transpose(-1, -2) @ w.unsqueeze(-1)).squeeze(-1)
@@ -119,12 +119,16 @@ def integrate_velocity_delta(S, delta, dt, coeff):
 class WorldModel(nn.Module):
     """Deterministic dynamics s_{t+1} = f(s_t, a_t, xi) predicting frame-local state increments."""
 
+    prediction_mode = "state_delta"
+
     def __init__(
         self, hidden=(2048, 2048, 2048), *, context_encoder=None, context_extra=0,
         prediction_mode="state_delta", control_dt=0.02, control_substeps=4,
-        activation="silu",
+        activation="silu", num_joints=NUM_J, action_dim=None,
+        context_dim=XI_DIM,
     ):
         super().__init__()
+        state_delta_dim = 12 + 2 * num_joints
         if prediction_mode not in ("state_delta", "velocity_integrator"):
             raise ValueError("Unknown world-model prediction mode")
         if (
@@ -137,10 +141,10 @@ class WorldModel(nn.Module):
         self.substep_coeff = (control_substeps + 1) / (2 * control_substeps)
         self.context_encoder = context_encoder
         self.in_dim = (
-            INV_DIM
-            + NUM_J
+            (INV_DIM - 2 * NUM_J + 2 * num_joints)
+            + (num_joints if action_dim is None else action_dim)
             + (
-                XI_DIM + context_extra
+                context_dim + context_extra
                 if context_encoder is None
                 else context_encoder.output_dim
             )
@@ -149,21 +153,21 @@ class WorldModel(nn.Module):
             raise ValueError("Unknown WM activation")
         self.activation = activation
         self.net = mlp(
-            self.in_dim, list(hidden), WM_OUT,
+            self.in_dim, list(hidden), state_delta_dim,
             act=nn.SiLU if activation == "silu" else nn.GELU, layer_norm=True,
         )
         if prediction_mode == "velocity_integrator":
             # Build the original head first, preserving subsequent Actor/Critic
             # initialization and all hidden WM tensors for matched-seed runs.
             original_head = self.net[-1]
-            head = nn.Linear(original_head.in_features, 6 + NUM_J, device="meta")
-            head.weight = nn.Parameter(original_head.weight[: 6 + NUM_J].clone())
-            head.bias = nn.Parameter(original_head.bias[: 6 + NUM_J].clone())
+            head = nn.Linear(original_head.in_features, 6 + num_joints, device="meta")
+            head.weight = nn.Parameter(original_head.weight[: 6 + num_joints].clone())
+            head.bias = nn.Parameter(original_head.bias[: 6 + num_joints].clone())
             self.net[-1] = head
         nn.init.zeros_(self.net[-1].weight)
         nn.init.zeros_(self.net[-1].bias)
         self.in_norm = RunningNorm(self.in_dim)
-        self.out_norm = RunningNorm(WM_OUT, eps=1e-4)
+        self.out_norm = RunningNorm(state_delta_dim, eps=1e-4)
 
     def inputs(self, S, a, xi_n):
         if getattr(self, "context_encoder", None) is not None:
@@ -198,14 +202,15 @@ class WorldModel(nn.Module):
             # Preserve the original 70-D transition statistics and loss scales.
             # The network predicts only their dv/dw/dqd subset in physical units.
             std, mean = self.out_norm.std(), self.out_norm.mean
-            d = y * torch.cat((std[6:12], std[41:]))
-            d = d + torch.cat((mean[6:12], mean[41:]))
+            joint_velocity_offset = 12 + q.shape[-1]
+            d = y * torch.cat((std[6:12], std[joint_velocity_offset:]))
+            d = d + torch.cat((mean[6:12], mean[joint_velocity_offset:]))
             return integrate_velocity_delta(
                 S, d, self.control_dt, self.substep_coeff
             )
         d = y * self.out_norm.std() + self.out_norm.mean
         H = yaw_mat(R)
-        dp, dth, dv, dw, dq, dqd = d.split((3, 3, 3, 3, NUM_J, NUM_J), -1)
+        dp, dth, dv, dw, dq, dqd = d.split((3, 3, 3, 3, q.shape[-1], q.shape[-1]), -1)
         p1 = p + (H @ dp.unsqueeze(-1)).squeeze(-1)
         R1 = R @ so3_exp(dth)
         v1 = v + (R @ dv.unsqueeze(-1)).squeeze(-1)
