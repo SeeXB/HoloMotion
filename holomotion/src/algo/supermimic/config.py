@@ -163,6 +163,13 @@ class SuperMimicConfig:
         result.validate()
         return result
 
+    def supports_reference_learner(self):
+        """Backends implementing the Transformer, return sampler and velocity dynamics."""
+        return self.physics_backend == "mujoco_warp"
+
+    def requires_physics_capture(self):
+        return True
+
     def validate(self):
         validate_critic_k2_fma_contract(self)
         if self.tracking_recipe == "supermimic_official" and not (
@@ -333,7 +340,7 @@ class SuperMimicConfig:
         if self.return_sampler not in ("legacy", "official"):
             raise ValueError("Unknown return sampler")
         if self.return_sampler == "official" and (
-            self.physics_backend != "mujoco_warp" or not 0 < self.gamma < 1
+            not self.supports_reference_learner() or not 0 < self.gamma < 1
         ):
             raise ValueError(
                 "Official return sampling requires MuJoCo Warp and gamma in (0, 1)"
@@ -455,7 +462,7 @@ class SuperMimicConfig:
                 "World loss CUDA graph requires CUDA and compile, plus an MLP "
                 "world with online normalization and compact context"
             )
-        if self.training_cuda_graph and (
+        if self.training_cuda_graph and self.requires_physics_capture() and (
             not self.deterministic or not self.capture_graph
         ):
             raise ValueError(
@@ -464,7 +471,7 @@ class SuperMimicConfig:
         if self.actor not in ("mlp", "shared_transformer"):
             raise ValueError("Unknown actor")
         if self.wm_prediction == "velocity_integrator" and (
-            self.world_model != "mlp" or self.physics_backend != "mujoco_warp"
+            self.world_model != "mlp" or not self.supports_reference_learner()
             or self.wm_context != "compact"
         ):
             raise ValueError("Velocity integration requires the compact-context MLP MuJoCo world model")
@@ -572,7 +579,7 @@ class SuperMimicConfig:
             raise ValueError("Model-only warm start requires a fresh shared Transformer run and an existing checkpoint")
         if (
             self.actor == "shared_transformer"
-            and self.physics_backend != "mujoco_warp"
+            and not self.supports_reference_learner()
         ):
             raise ValueError("Shared Transformer currently requires MuJoCo")
         if type(self.seed) is not int:
@@ -758,7 +765,7 @@ class SuperMimicConfig:
                 raise ValueError(
                     "Resume requires a training checkpoint and learning mode"
                 )
-            if self.physics_backend != "mujoco_warp":
+            if not self.supports_reference_learner():
                 raise ValueError(
                     "Episode-boundary resume currently requires MuJoCo Warp"
                 )

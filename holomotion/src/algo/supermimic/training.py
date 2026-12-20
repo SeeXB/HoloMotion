@@ -28,7 +28,7 @@ def _startup_progress(output, launched, stage, **details):
     atomic_json(output / "startup_progress.json", event)
 
 
-def run(args, *, launched=None, distributed=None):
+def run(args, *, launched=None, distributed=None, task=None):
     from .config import validate_critic_k2_fma_backend
     validate_critic_k2_fma_backend(args, os.environ)
     from holomotion.src.algo.supermimic.training_clock import TrainingClock
@@ -41,7 +41,7 @@ def run(args, *, launched=None, distributed=None):
         )
     ):
         result = _run(
-            args, launched=clock.launched, clock=clock, lifecycle=lifecycle, distributed=distributed
+            args, launched=clock.launched, clock=clock, lifecycle=lifecycle, distributed=distributed, task=task
         )
         body_finished = time.monotonic()
     if getattr(args, "reference_storage", "eager") == "async":
@@ -50,20 +50,15 @@ def run(args, *, launched=None, distributed=None):
     return result
 
 
-def _run(args, *, launched, clock, lifecycle, distributed=None):
+def _run(args, *, launched, clock, lifecycle, distributed=None, task=None):
     from importlib.metadata import version
 
-    import mujoco
+    if task is None:
+        import mujoco
     import torch
     import warp as wp
 
-    from holomotion.src.algo.supermimic.reproducibility import (
-        capture_repeatability_state,
-        configure,
-        isolated_rng,
-        iteration_due,
-        keep_training,
-    )
+    from .reproducibility import configure
 
     environment_domains = None
     if args.benchmark_plants is not None:
@@ -77,33 +72,11 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
     from holomotion.src.algo.supermimic.cache_pressure import (
         PhysicsCachePressure,
     )
-    from holomotion.src.algo.supermimic.checkpoint import (
-        capture_learning_state,
-        load_model_weights,
-        restore_learning_state,
-        validate_checkpoint,
-    )
-    from holomotion.src.algo.supermimic.diagnostics import dynamics_diagnostics
-    from holomotion.src.algo.supermimic.schedule import (
-        ScheduleConfig,
-        UpdateSchedule,
-    )
-
     pressure = PhysicsCachePressure(
         torch, args.device, args.release_phase_cache
     )
-    evaluator_type = evaluator_class(args)
+    evaluator_type = evaluator_class(args) if task is None else None
     from holomotion.src.algo.supermimic import networks
-    from holomotion.src.algo.supermimic.learner import ReferenceLearner
-    from holomotion.src.algo.supermimic.monitoring import (
-        EpisodeMonitor,
-        TrainingRewardArea,
-    )
-    from holomotion.src.env.reference_tracking.mdp import (
-        normalize_xi,
-        unflatten_state,
-    )
-
     repository = Path(__file__).resolve().parents[4]
     source_paths = [
         repository / "holomotion/src/env/unitree_actuator_parameters.py",
@@ -141,6 +114,8 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
             / "holomotion/src/motion_tracking/reference_observation.py",
             repository / "holoretarget/schema.py",
         ]
+    if task is not None:
+        source_paths.extend(task.sources(repository))
     source_paths = [
         path
         for path in source_paths
@@ -180,6 +155,15 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
         args.output, os.environ.get("HOLOMOTION_ASYNC_PROGRESS") == "1"
     )
     lifecycle.callback(progress_report.close)
+    # Both the reference task and task extensions enter the very same
+    # collection, schedule, learning, reporting and checkpoint loop.
+    train = partial(
+        _train, args, clock=clock, launched=launched, distributed=distributed,
+        pressure=pressure, progress_report=progress_report, repository=repository,
+        source_hashes=source_hashes, evaluator_type=evaluator_type,
+    )
+    if task is not None:
+        return train(task=task, **task.prepare(args, reproducibility, source_hashes))
     reference_audit_cursor = 0
 
     def flush_reference_audit():
@@ -641,8 +625,56 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
             prediction_dim=35, loss_statistics_dim=70,
             root_linear_velocity="free-joint origin, world frame",
         )
+    return train(
+        model=model, motion=motion, mdp=mdp, env=env, buffer=buffer,
+        specification=specification, evaluation_mdp=evaluation_mdp,
+        resumed=resumed, supply=supply, resource_gate=resource_gate,
+        flush_reference_audit=flush_reference_audit,
+    )
+
+
+def _train(
+    args, *, motion, mdp, env, buffer, specification, launched, clock,
+    progress_report, pressure, repository, source_hashes, evaluator_type,
+    distributed, model=None, evaluation_mdp=None, supply=None, resumed=None,
+    resource_gate=None, flush_reference_audit=None, task=None,
+):
+    import torch
+    import warp as wp
+
+    from .reproducibility import (
+        capture_repeatability_state, isolated_rng, iteration_due, keep_training,
+    )
+    from holomotion.src.env.reference_tracking.task import load_task, standard_evaluation_mdp
+    from holomotion.src.algo.supermimic.checkpoint import (
+        capture_learning_state,
+        load_model_weights,
+        restore_learning_state,
+        validate_checkpoint,
+    )
+    from holomotion.src.algo.supermimic.diagnostics import dynamics_diagnostics
+    from holomotion.src.algo.supermimic.schedule import (
+        ScheduleConfig,
+        UpdateSchedule,
+    )
+
+    from holomotion.src.algo.supermimic.learner import ReferenceLearner
+    from holomotion.src.algo.supermimic.monitoring import (
+        EpisodeMonitor,
+        TrainingRewardArea,
+    )
+    from holomotion.src.env.reference_tracking.mdp import (
+        normalize_xi,
+        unflatten_state,
+    )
+
+    if task is not None:
+        unflatten_state = mdp.unpack_state
+        dynamics_diagnostics = task.diagnostics
     _startup_progress(args.output, launched, "creating_learner")
-    if os.environ.get("HOLOMOTION_XMIMIC_JAX") == "1":
+    if task is not None:
+        learner = task.learner_type(args, motion, mdp, buffer)
+    elif os.environ.get("HOLOMOTION_XMIMIC_JAX") == "1":
         from holomotion.src.algo.supermimic.jax_learner import JaxNativeLearner
 
         learner = JaxNativeLearner(args, motion, mdp, buffer)
@@ -714,8 +746,12 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
         atomic_json(args.output / "specification.json", specification)
     if args.resume is not None:
         if resumed is None:
-            resumed = torch.load(args.resume, map_location="cpu", weights_only=False)
-        migrating = validate_checkpoint(resumed, specification)
+            resumed = torch.load(
+                args.resume, map_location="cpu", weights_only=False,
+                mmap=True if task is not None else None,
+            )
+        validate_resume = getattr(task, "validate_resume", validate_checkpoint)
+        migrating = validate_resume(resumed, specification)
         if args.frozen_moe or args.continue_shared:
             continuation_origin = resumed["specification"].get(
                 "continuation_origin", resumed["schedule"]["vector_steps"]
@@ -775,7 +811,9 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
     external_evaluation = getattr(args, "evaluation_manifest", None)
     if external_evaluation is not None:
         evaluation_motion = None
-    if not args.skip_evaluation and args.physics_backend != "isaac_physx":
+    if task is not None and not args.skip_evaluation:
+        evaluator = task
+    elif not args.skip_evaluation and args.physics_backend != "isaac_physx":
         # In mixed training the same policy must be scored separately on both
         # original actuator contracts. Construct only one GPU evaluator at a
         # time so neither a second simulation nor graph stays resident.
@@ -834,6 +872,13 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
         nonlocal evaluation_mdp, evaluation_motion
         import gc
 
+        if task is not None:
+            before = time.monotonic()
+            with isolated_rng(args.device):
+                result = task.evaluate(env, learner, schedule.vector_steps)
+            evaluations.append(dict(vector_steps=schedule.vector_steps, **result))
+            evaluation_wall += time.monotonic() - before
+            return
         if evaluation_motion is None:
             before = time.monotonic()
             with isolated_rng(args.device):
@@ -966,9 +1011,13 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
             bundle["routed_expert_output_scale"] = scale
             bundle["stage2_entmax_progress"] = entmax_progress
         path = args.output / f"checkpoint_{label}.pt"
-        temporary = path.with_suffix(".pt.tmp")
-        torch.save(bundle, temporary)
-        temporary.replace(path)
+        writer = getattr(task, "checkpoint_writer", None)
+        if writer is not None:
+            writer(path, bundle)
+        else:
+            temporary = path.with_suffix(".pt.tmp")
+            torch.save(bundle, temporary)
+            temporary.replace(path)
         checkpoint_sha256 = fingerprint(path)
         if supply is not None or getattr(args, "checkpoint_evaluation_hook", None):
             from .policy_export import export_policy
@@ -1501,7 +1550,7 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
         else:
             scheduled_evaluation = elapsed >= next_evaluation
         evaluation_due = (
-            args.physics_backend != "isaac_physx"
+            (task is not None or args.physics_backend != "isaac_physx")
             and evaluator is not None
             and scheduled_evaluation
             and not ((args.frozen_moe or args.continue_shared or args.warmstart_models is not None)
@@ -1523,6 +1572,9 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
         if evaluation_due:
             evaluate(f"step_{schedule.vector_steps:07d}")
             next_evaluation += args.evaluate_minutes * 60
+            if task is not None and evaluations[-1].get("early_stop"):
+                # Let the usual finalization save the replay and evaluation.
+                break
     if distributed is not None:
         distributed.assert_synced(learner)
         print(json.dumps(dict(phase="stage1_final_rank_parity", passed=True,
@@ -1580,7 +1632,7 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
         ),
     )
     save("final")
-    if evaluator is not None and (
+    if task is None and evaluator is not None and (
         not evaluations
         or evaluations[-1]["vector_steps"] != schedule.vector_steps
     ):
@@ -1672,6 +1724,7 @@ def _run(args, *, launched, clock, lifecycle, distributed=None):
         promotion_accepted=False,
         paper_reference_target_observed=None if args.actuator_model == "mixed" else bool(
             evaluations
+            and task is None
             and evaluations[-1]["evaluated_clips"] == 40
             and evaluations[-1]["normalized_return"] >= 0.82
         ),

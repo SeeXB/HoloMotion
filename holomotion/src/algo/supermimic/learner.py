@@ -42,6 +42,11 @@ class ReferenceLearner:
             else None
         )
         self.K, self.Hh, self.HZ = args.goal_frames, args.hist, args.horizon
+        self.unpack_state = getattr(mdp, "unpack_state", unflatten_state)
+        self._build_models(args, mdp)
+        self._configure_training(args, mdp)
+
+    def _build_models(self, args, mdp):
         goal_dim = 73 * self.K
         actuator_context_extra = int(getattr(args, "actuator_model", None) == "mixed")
         selected_critic = None
@@ -102,6 +107,8 @@ class ReferenceLearner:
             self.wm = selected_world
         if selected_critic is not None:
             self.critic = selected_critic
+
+    def _configure_training(self, args, mdp):
         muon_scope = getattr(args, "muon_scope", "none")
         if muon_scope in ("public", "world", "critic"):
             from holomotion.src.algo.supermimic.joint_optimizer import (
@@ -153,6 +160,22 @@ class ReferenceLearner:
             ).to(self.dev)
         self.PROFILE = False
         self._world_loss_graph = None
+        self._configure_kernels(args)
+        if (
+            getattr(args, "training_cuda_graph", False)
+            and self._torch_world_loss
+        ):
+            from holomotion.src.env.reference_tracking import (
+                fixed_step_graph,
+            )
+
+            self.wm.in_norm.keep_variance_storage = True
+            self.wm.out_norm.keep_variance_storage = True
+            self._world_loss_graph = fixed_step_graph.FixedStepGraph(
+                "world_loss", self._world_loss_backward, self.wm.parameters()
+            )
+
+    def _configure_kernels(self, args):
         for target, name in (
             ("world_loss", "_world_loss"),
             ("imag_step", "_imag_step"),
@@ -168,19 +191,6 @@ class ReferenceLearner:
             ):
                 fn = torch.compile(fn)
             setattr(self, target, fn)
-        if (
-            getattr(args, "training_cuda_graph", False)
-            and self._torch_world_loss
-        ):
-            from holomotion.src.env.reference_tracking import (
-                fixed_step_graph,
-            )
-
-            self.wm.in_norm.keep_variance_storage = True
-            self.wm.out_norm.keep_variance_storage = True
-            self._world_loss_graph = fixed_step_graph.FixedStepGraph(
-                "world_loss", self._world_loss_backward, self.wm.parameters()
-            )
 
     def _configure_policy_ema(self):
         self.policy_ema = None
@@ -236,16 +246,16 @@ class ReferenceLearner:
                 group["lr"] = value
 
     def _wm_rollout(self, s, a, xi):
-        S = unflatten_state(s[:, 0])
+        S = self.unpack_state(s[:, 0])
         preds = []
         for j in range(self.args.wm_window):
             S = self.wm.step(S, a[:, j], normalize_xi(xi[:, j]))
             preds.append(S)
-        return tuple((torch.stack([P[i] for P in preds], 1) for i in range(6)))
+        return tuple((torch.stack([P[i] for P in preds], 1) for i in range(len(S))))
 
     def _wm_err(self, S_hat, s1, mask):
         std = torch.maximum(self.wm.out_norm.std(), self.ERR_FLOOR)
-        e = (self.wm.state_error(S_hat, unflatten_state(s1)) / std) ** 2
+        e = (self.wm.state_error(S_hat, self.unpack_state(s1)) / std) ** 2
         e = e.mean(-1)
         loss = (e * mask).sum() / s1.shape[0]
         if getattr(self.args, "wm_loss_reduction", "sum") == "mean":
@@ -377,12 +387,12 @@ class ReferenceLearner:
             torch.cuda.synchronize()
             tq0 = time.time()
         (s, h) = self.sample_valid_starts(self.args.pi_batch)
-        S = unflatten_state(s["s"])
+        S = self.unpack_state(s["s"])
         (xi, f, a_prev) = (s["xi"], s["f"], s["a_prev"])
         xi_n = normalize_xi(xi)
         with torch.no_grad():
             o_hist = self.mdp.obs(
-                unflatten_state(h["s"]), h["a_prev"], h["xi"], h["f"]
+                self.unpack_state(h["s"]), h["a_prev"], h["xi"], h["f"]
             )
         o_hist = self.mdp.add_noise(o_hist)
         set_requires_grad(self.wm, False)

@@ -48,3 +48,6 @@ url = https://huggingface.co/datasets/HorizonRobotics/HoloMotion_assets
 [submodule "benchmarks/motionchallenge/MotionChallenge-Core"]
 	path = benchmarks/motionchallenge/MotionChallenge-Core
 	url = https://github.com/MotionChallenge-Project/MotionChallenge-Core.git
+[submodule "thirdparties/hoi/Weave"]
+	path = thirdparties/hoi/Weave
+	url = https://github.com/xiaohu-art/Weave.git

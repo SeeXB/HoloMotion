@@ -22,6 +22,8 @@ def make_muon_optimizer(model, *, lr, betas=(0.9, 0.999)):
             layer for layer in model.net if isinstance(layer, nn.Linear)
         ]
         hidden = linears[1:-1]
+    elif hasattr(model, "muon_hidden_layers"):
+        hidden = model.muon_hidden_layers()
     elif isinstance(model, DenseTransformerCritic):
         hidden = [
             module

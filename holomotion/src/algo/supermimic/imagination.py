@@ -1,4 +1,5 @@
-# Adapted from zita-ch/supermimic_vibed, a1508d42c9d1699a52e8233ab16d08c488441ab9.
+# Adapted from zita-ch/supermimic_vibed,
+# a1508d42c9d1699a52e8233ab16d08c488441ab9.
 # Copyright (c) 2026 ETH Zurich, Chong Zhang. MIT; see LICENSE.vibed.
 
 """Logical-batch imagination with bounded actor activation memory."""
@@ -9,12 +10,15 @@ from contextlib import contextmanager
 import torch
 from torch import nn
 
+from holomotion.src.algo.supermimic.value_bound import (
+    torch_bound_stats,
+    torch_lambda_returns,
+    torch_upper_bound,
+)
 from holomotion.src.env.reference_tracking.mdp import (
     normalize_xi,
     unflatten_state,
 )
-
-from .value_bound import torch_bound_stats, torch_lambda_returns, torch_upper_bound
 
 
 def set_requires_grad(module, flag):
@@ -37,12 +41,13 @@ def policy_update_microbatched(self):
     batch = self.args.pi_batch
     width = getattr(self.args, "pi_microbatch", batch)
     start, history = self.sample_valid_starts(batch)
+    unpack = getattr(self, "unpack_state", unflatten_state)
     # Draw one logical population in the original time-major RNG order.
     # Execution chunks then reuse it without changing sampled noise.
     with torch.no_grad():
         prepared_history = self.mdp.add_noise(
             self.mdp.obs(
-                unflatten_state(history["s"]),
+                unpack(history["s"]),
                 history["a_prev"],
                 history["xi"],
                 history["f"],
@@ -65,7 +70,7 @@ def policy_update_microbatched(self):
             last = min(first + width, batch)
             size = last - first
             s = {key: value[first:last] for key, value in start.items()}
-            state = unflatten_state(s["s"])
+            state = unpack(s["s"])
             initial_state = state
             context, frame, previous = s["xi"], s["f"], s["a_prev"]
             normalized = normalize_xi(context)
@@ -119,7 +124,8 @@ def policy_update_microbatched(self):
                 return torch.stack(values).flatten(0, 1)
 
             all_states = tuple(
-                flat([value[i] for value in states]) for i in range(6)
+                flat([value[i] for value in states])
+                for i in range(len(initial_state))
             )
             reward, done = self.reward_term(
                 all_states,
@@ -146,10 +152,27 @@ def policy_update_microbatched(self):
                 raw_bootstrap = self.critic(
                     self._critic_input(state, frame, normalized, goal)
                 )
-                bootstrap = torch_upper_bound(raw_bootstrap, self._value_upper_bound)
+                bootstrap = torch_upper_bound(
+                    raw_bootstrap, self._value_upper_bound
+                )
                 if self._value_upper_bound is not None:
                     raw_bootstraps.append(raw_bootstrap.detach())
-                objective = objective + self.args.gamma**self.HZ * alive[-1] * bootstrap
+                objective = (
+                    objective
+                    + self.args.gamma**self.HZ * alive[-1] * bootstrap
+                )
+            # This actor-only loss leaves returns and value targets intact.
+            regularizer = getattr(self, "actor_regularizer", None)
+            if regularizer is not None:
+                # Reuse the full rollout and its termination estimates. Only
+                # the imagined states carry gradients into the auxiliary loss.
+                objective = objective - regularizer(
+                    initial_state,
+                    all_states,
+                    s["f"],
+                    survival.detach(),
+                    done.detach(),
+                )
             loss = -objective.mean() * (size / batch)
             if not torch.isfinite(loss):
                 raise FloatingPointError("Nonfinite imagined objective")
@@ -171,7 +194,7 @@ def policy_update_microbatched(self):
                             ),
                             0,
                         ).flatten(0, 1)
-                        for i in range(6)
+                        for i in range(len(initial_state))
                     )
                     critic_frames = torch.cat(
                         (s["f"][None], torch.stack(frames)), 0
@@ -219,11 +242,15 @@ def policy_update_microbatched(self):
             ).flatten()
             if self._value_upper_bound is not None:
                 self.last_value_bound_stats = torch_bound_stats(
-                    torch.cat(raw_bootstraps), self._value_upper_bound, "bootstrap"
+                    torch.cat(raw_bootstraps),
+                    self._value_upper_bound,
+                    "bootstrap",
                 )
-                self.last_value_bound_stats.update(torch_bound_stats(
-                    target, self._value_upper_bound, "target"
-                ))
+                self.last_value_bound_stats.update(
+                    torch_bound_stats(
+                        target, self._value_upper_bound, "target"
+                    )
+                )
             target = torch_upper_bound(target, self._value_upper_bound)
         x = x[:-1].flatten(0, 1)
         if len(target) % self.args.critic_minibatches:

@@ -34,6 +34,8 @@ class ReplayBuffer:
         environment_domains=None,
         sonic_height=False,
         heft=False,
+        fields=None,
+        host_states=False,
     ):
         self.T, self.N, self.device = T, N, device
         self.mixed_actuators = mixed_actuators
@@ -52,9 +54,14 @@ class ReplayBuffer:
         if environment_domains is None and mixed_actuators and N % 2:
             raise ValueError("Mixed actuator replay needs even environment count")
         self.data = {}
-        for k, (shape, dt) in FIELDS.items():
+        self.host_states = host_states
+        if host_states and protection is not None:
+            raise ValueError("Protected replay requires device-local states")
+        schema = FIELDS if fields is None else fields
+        for k, (shape, dt) in schema.items():
             shp = (T, N) + ((shape,) if isinstance(shape, int) else shape)
-            self.data[k] = torch.zeros(shp, dtype=dt, device=device)
+            storage = "cpu" if host_states and k in ("s", "s1") else device
+            self.data[k] = torch.zeros(shp, dtype=dt, device=storage)
         if sonic_height:
             self.data["sonic_height"] = torch.zeros(T, N, device=device)
         self.heft_xy = None
@@ -120,6 +127,14 @@ class ReplayBuffer:
         environment = torch.arange(self.N, device=xi.device)
         return self._attach_actuator_mode(xi, environment)
 
+    def _gather(self, key, rows, env):
+        if self.host_states and key in ("s", "s1"):
+            # Draw the very same GPU indices. Only the location of the
+            # scene states changes, never their dtype or the sampling.
+            index = (rows * self.N + env).cpu()
+            return self.data[key].flatten(0, 1)[index].to(self.device)
+        return self.data[key][rows, env]
+
     def sample_windows(self, B: int, k: int, *, generator=None):
         """k-step windows; returns dict of (B, k, ...) tensors and a validity mask (B, k)."""
         t0 = torch.randint(
@@ -132,7 +147,7 @@ class ReplayBuffer:
         rows = self._row(ages)
         e = env.unsqueeze(-1).expand_as(rows)
         fields = ("s", "s1", "a", "xi", "done")
-        out = {key: self.data[key][rows, e] for key in fields}
+        out = {key: self._gather(key, rows, e) for key in fields}
         out["xi"] = self._attach_actuator_mode(out["xi"], e)
         # transition j is valid if no episode ended at transitions 0..j-1
         d = (out["done"] | self.break_after[rows, e]).float()
@@ -186,7 +201,7 @@ class ReplayBuffer:
         ]
         rows = self._row(chosen[:, :1] + torch.arange(k, device=self.device))
         out = {
-            key: self.data[key][rows, chosen[:, 1:2]]
+            key: self._gather(key, rows, chosen[:, 1:2])
             for key in ("s", "s1", "a", "xi", "done")
         }
         out["xi"] = self._attach_actuator_mode(out["xi"], chosen[:, 1:2].expand_as(rows))
@@ -259,7 +274,7 @@ class ReplayBuffer:
         hrows = self._row(age.unsqueeze(-1) - back)
         henv = env.unsqueeze(-1).expand_as(hrows)
         start = {
-            k: self.data[k][row, env]
+            k: self._gather(k, row, env)
             for k in ("s", "a_prev", "xi", "f", "ep_step")
         }
         if "sonic_height" in self.data:
@@ -270,7 +285,7 @@ class ReplayBuffer:
             start["heft_xy_history"] = self.heft_xy[rows, env[:,None]]
             start["heft_counts"] = self.data["heft_counts"][row,env]
         hist_d = {
-            k: self.data[k][hrows, henv]
+            k: self._gather(k, hrows, henv)
             for k in ("s", "a_prev", "xi", "f", "ep_step")
         }
         start["xi"] = self._attach_actuator_mode(start["xi"], env)

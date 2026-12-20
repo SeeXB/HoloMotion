@@ -59,6 +59,7 @@ class SharedTransformerPolicy(nn.Module):
         options=None,
         input_representation="supermimic",
         action_head_scale=0.01,
+        action_dim=29,
     ):
         super().__init__()
         self.hist, self.kv_reuse = hist, kv_reuse
@@ -105,7 +106,7 @@ class SharedTransformerPolicy(nn.Module):
                 "Original MoE actor requires matching 4- or 10-frame input and critic goal"
             )
         self.net = GroupedMoETransformerPolicy(
-            93 + goal_dim if original_input else obs_dim + goal_dim, 29, cfg
+            93 + goal_dim if original_input else obs_dim + goal_dim, action_dim, cfg
         )
         # Match SuperMimic's small initial action scale in both arms.
         with torch.no_grad():
@@ -116,7 +117,7 @@ class SharedTransformerPolicy(nn.Module):
             # Keep a native fan-in=604 input projection; all other weights match.
             matched = self.net
             with torch.random.fork_rng(devices=[]):
-                self.net = GroupedMoETransformerPolicy(obs_dim, 29, cfg)
+                self.net = GroupedMoETransformerPolicy(obs_dim, action_dim, cfg)
             before = matched.state_dict()
             with torch.no_grad():
                 for name, value in self.net.state_dict().items():
@@ -128,7 +129,7 @@ class SharedTransformerPolicy(nn.Module):
                 expert_rng = torch.get_rng_state()
                 routed = _ReferenceRoutedTransformer(
                     obs_dim if original_input else obs_dim + goal_dim,
-                    29,
+                    action_dim,
                     routed_cfg,
                     reference_motion_indices(input_representation, obs_dim, goal_dim),
                 )

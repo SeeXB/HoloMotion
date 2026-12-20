@@ -114,6 +114,11 @@ def resolve(argv=None):
 
 
 def main(argv=None):
+    import sys
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "lift":
+        from holomotion.scripts.weave_hoi.lift.native import main as lift
+        return lift(argv[1:])
     config, catalog, print_config = resolve(argv)
     combined_bank = config.stage3_bank is not None
     runtime_defaults = {
