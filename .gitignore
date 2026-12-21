@@ -102,3 +102,10 @@ MUJOCO_LOG.TXT
 /holoboxing/data/raw/
 /holoboxing/data/converted/
 /holoboxing/data/processed/
+
+# Local V11 service credentials and isolated controller dependencies
+/.env.v11
+/.venv-v11/
+/.v11-local/
+
+/.env

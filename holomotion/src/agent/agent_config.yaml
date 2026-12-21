@@ -1,0 +1,13 @@
+statistics_interval: 100
+initial_review_interval: 400
+max_response_age: 300
+max_offline_steps: 800
+review_min: 100
+review_max: 1000
+max_tool_calls: 20
+max_rounds: 9
+max_context_chars: 76000
+max_tool_chars: 6700
+rolling_exchanges: 4
+first_holdout_seed: 91357
+controller_poll_seconds: 0.4
